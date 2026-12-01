@@ -33,7 +33,15 @@ struct LogicCollabApp: App {
                     .keyboardShortcut("y", modifiers: [.command, .option, .control])
                     .disabled(session.phase != .hosting)
                 Button(session.cameraOn ? "Turn Camera Off" : "Turn Camera On") { session.cameraOn.toggle() }
-                    .disabled(session.phase == .lobby)
+                Menu("Camera") {
+                    ForEach(session.cameraDevices) { cam in
+                        Button {
+                            session.selectCamera(cam.id)
+                        } label: {
+                            if cam.id == session.selectedCameraID { Label(cam.name, systemImage: "checkmark") } else { Text(cam.name) }
+                        }
+                    }
+                }
             }
             CommandGroup(replacing: .help) {
                 Link("Placing takes in Logic (MTC setup)",

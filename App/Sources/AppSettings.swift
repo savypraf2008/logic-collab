@@ -26,6 +26,9 @@ final class AppSettings: ObservableObject {
     /// host's headphones (makes studio sync a one-click switch).
     @AppStorage("routeLogicThroughApp") var routeLogicThroughApp: Bool = false
 
+    /// The webcam to use (AVCaptureDevice.uniqueID); empty = system default.
+    @AppStorage("cameraID") var cameraID: String = ""
+
     /// Look for new versions on launch and every 6 hours.
     @AppStorage("autoUpdateCheck") var autoUpdateCheck: Bool = true
 

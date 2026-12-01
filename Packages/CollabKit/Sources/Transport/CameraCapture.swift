@@ -14,7 +14,29 @@ public final class CameraCapture {
         track = factory.videoTrack(with: source, trackId: "camera")
     }
 
-    public static var devices: [AVCaptureDevice] { RTCCameraVideoCapturer.captureDevices() }
+    /// Every camera macOS can see: built-in, USB, Continuity Camera (iPhone),
+    /// virtual cameras (Iriun, Camo, OBS…).
+    public static var devices: [AVCaptureDevice] {
+        let types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera, .external, .continuityCamera, .deskViewCamera]
+        let found = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified).devices
+        let legacy = RTCCameraVideoCapturer.captureDevices()
+        var seen = Set<String>()
+        return (found + legacy).filter { seen.insert($0.uniqueID).inserted }
+    }
+
+    public var isRunning: Bool { device != nil }
+
+    /// Switch cameras while live. The WebRTC track stays the same, so nobody
+    /// needs to reconnect; they just see the new camera.
+    public func switchTo(_ newDevice: AVCaptureDevice) async throws {
+        if device != nil {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                capturer.stopCapture { c.resume() }
+            }
+            device = nil
+        }
+        try await start(device: newDevice)
+    }
 
     /// Picks ~720p30 (or the closest the camera offers) to keep CPU and bandwidth low.
     public func start(device: AVCaptureDevice? = nil) async throws {

@@ -33,9 +33,19 @@ struct ControlBarView: View {
 
             divider
 
-            iconButton(session.cameraOn ? "video.fill" : "video.slash.fill", on: session.cameraOn, help: "Camera on/off") {
+            iconButton(session.cameraOn ? "video.fill" : "video.slash.fill", on: session.cameraOn,
+                       help: "Camera on/off (\(session.selectedCameraName)); right-click to switch camera") {
                 session.cameraOn.toggle()
                 if session.cameraOn { openWindow(id: "cameras") }
+            }
+            .contextMenu {
+                ForEach(session.cameraDevices) { cam in
+                    Button {
+                        session.selectCamera(cam.id)
+                    } label: {
+                        if cam.id == session.selectedCameraID { Label(cam.name, systemImage: "checkmark") } else { Text(cam.name) }
+                    }
+                }
             }
             iconButton("person.2.crop.square.stack", on: false, help: "Cameras") { openWindow(id: "cameras") }
             iconButton("slider.vertical.3", on: false, help: "Mixer") { openWindow(id: "mixer") }

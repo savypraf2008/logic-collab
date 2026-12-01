@@ -141,6 +141,14 @@ final class SessionViewModel: ObservableObject {
     // Camera
     @Published var cameraOn = false { didSet { if cameraOn != oldValue { applyCamera() } } }
     @Published var localCameraTrack: RTCVideoTrack?
+    @Published var cameraDevices: [CameraChoice] = []
+    @Published var selectedCameraID: String = AppSettings.shared.cameraID
+    private var cameraObservers: [NSObjectProtocol] = []
+
+    struct CameraChoice: Identifiable, Hashable {
+        let id: String      // AVCaptureDevice.uniqueID
+        let name: String
+    }
     @Published var remoteCameras: [String: RTCVideoTrack] = [:]
     @Published var remoteCameraOn: [String: Bool] = [:]
 
@@ -195,6 +203,13 @@ final class SessionViewModel: ObservableObject {
     init() {
         overrideMonitor.onHostActivity = { [weak self] in
             DispatchQueue.main.async { self?.revokeControl(reason: .hostMovedMouse) }
+        }
+        refreshCameras()
+        // Plugging in / unplugging a camera (or an iPhone for Continuity Camera) updates the list.
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
+            cameraObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.refreshCameras()
+            })
         }
     }
 
@@ -694,7 +709,7 @@ final class SessionViewModel: ObservableObject {
                     return
                 }
                 do {
-                    try await camera.start()
+                    try await camera.start(device: chosenCamera)
                     localCameraTrack = camera.track
                     for l in links { l.peer.setCameraTrack(camera.track); l.peer.sendControl(.camera(on: true)) }
                 } catch {
@@ -708,6 +723,32 @@ final class SessionViewModel: ObservableObject {
             for l in links { l.peer.setCameraTrack(nil); l.peer.sendControl(.camera(on: false)) }
         }
     }
+
+    func refreshCameras() {
+        cameraDevices = CameraCapture.devices.map { CameraChoice(id: $0.uniqueID, name: $0.localizedName) }
+        if !cameraDevices.contains(where: { $0.id == selectedCameraID }) {
+            selectedCameraID = AVCaptureDevice.default(for: .video)?.uniqueID ?? cameraDevices.first?.id ?? ""
+        }
+    }
+
+    private var chosenCamera: AVCaptureDevice? {
+        CameraCapture.devices.first { $0.uniqueID == selectedCameraID }
+    }
+
+    /// Pick a camera; if it's on, switch live (no reconnect for anyone).
+    func selectCamera(_ id: String) {
+        guard id != selectedCameraID || !camera.isRunning else { return }
+        selectedCameraID = id
+        settings.cameraID = id
+        guard cameraOn, let device = chosenCamera else { return }
+        Task { @MainActor in
+            do { try await camera.switchTo(device) } catch {
+                errorMessage = "Couldn't switch to \(device.localizedName): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    var selectedCameraName: String { cameraDevices.first { $0.id == selectedCameraID }?.name ?? "Camera" }
 
     /// Name shown under a remote camera tile.
     func cameraName(for id: String) -> String {

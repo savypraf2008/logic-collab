@@ -19,8 +19,13 @@ struct CamerasWindow: View {
             HStack {
                 Text("Cameras").font(.title3.weight(.heavy)).foregroundStyle(Theme.purpleBright)
                 Spacer()
+                CameraPicker()
                 Toggle(isOn: $session.cameraOn) { Label("My camera", systemImage: "video.fill") }
                     .toggleStyle(.switch)
+            }
+            if session.phase == .lobby {
+                Text("Preview your camera here before you join. Switching cameras during a session is instant.")
+                    .font(.caption).foregroundStyle(Theme.textSecondary)
             }
             let columns = [GridItem(.adaptive(minimum: 260), spacing: 12)]
             ScrollView {
@@ -209,5 +214,24 @@ struct SyncSetupSheet: View {
             Text("\(n)").font(.caption.bold()).frame(width: 22, height: 22).background(Circle().fill(Theme.purple))
             Text(text)
         }
+    }
+}
+
+/// Which webcam to use. Remembered between launches.
+struct CameraPicker: View {
+    @EnvironmentObject var session: SessionViewModel
+
+    var body: some View {
+        Picker(selection: Binding(get: { session.selectedCameraID }, set: { session.selectCamera($0) })) {
+            if session.cameraDevices.isEmpty { Text("No camera found").tag("") }
+            ForEach(session.cameraDevices) { cam in
+                Text(cam.name).tag(cam.id)
+            }
+        } label: {
+            Image(systemName: "web.camera")
+        }
+        .frame(maxWidth: 260)
+        .help("Choose camera")
+        .onAppear { session.refreshCameras() }
     }
 }

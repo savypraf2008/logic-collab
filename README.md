@@ -21,13 +21,15 @@ No servers, no accounts, no subscriptions: swap a pair of text codes (or share a
 | DAW audio | Lossless 16/24-bit PCM or bit-exact **32-bit float**, adaptive jitter buffer |
 | Mixer | Per-source level, **mute, solo**, meters |
 | In-sync monitoring | Guests hear themselves instantly on the music; host **studio sync** plays Logic and every guest lined up (measured 0.00 ms apart), switched instantly with a button or **⌃⌥⌘Y** from inside Logic |
-| Cameras | Webcams both ways for everyone, grid window + picture-in-picture |
+| Cameras | Webcams both ways for everyone, any camera (built-in, USB, iPhone, Iriun/Camo/OBS) switchable live, grid window + picture-in-picture |
 | Talkback | Mic both ways with echo cancellation, mute, push-to-talk |
 | Remote control | Mouse, scroll, keyboard + shortcuts; request/grant; host's mouse instantly takes over |
 | Live into Logic | Each guest's interface inputs (up to 4 each) on their own BlackHole inputs, plus their **MIDI controller** as a Logic MIDI port, at one locked, displayed delay |
 | Files | Drag-and-drop stems, bounces, whole Logic projects, either direction |
 | Remote takes | Guests record 24-bit or 32-bit float WAV from their interface → auto-sent to host → BWF-stamped from Logic's MTC for *Move to Recorded Position* |
 | Distribution | Universal (Apple Silicon + Intel) ad-hoc signed zip, ~13 MB |
+
+Guests need only the app and headphones: no Logic, no BlackHole. Their interface and MIDI controller stream straight into the host's Logic.
 
 Not included: DAW plug-in versions (VST3/AU/AAX). System audio capture already streams exactly what Logic outputs. AAX requires Avid's paid developer program.
 

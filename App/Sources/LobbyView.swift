@@ -64,8 +64,8 @@ struct LobbyView: View {
                 Text("Free peer-to-peer sessions for Logic Pro").foregroundStyle(.secondary)
             }
             Spacer()
+            Button("Cameras") { openWindow(id: "cameras") }
             if session.phase != .lobby {
-                Button("Cameras") { openWindow(id: "cameras") }
                 Button("Mixer") { openWindow(id: "mixer") }
                 Button("Leave", role: .destructive) { session.leave() }
             }

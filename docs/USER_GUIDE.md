@@ -28,7 +28,21 @@ Everyone should wear **headphones**.
 - **Remote control (editing the host's Logic)**: host clicks **Give control** next to a person (or leaves *Accept control requests* on and they click **Request control**). Their mouse, scroll and shortcuts (Cmd/Opt/Ctrl/Shift) go to the host's Mac. The host moving their own mouse takes control back. One person at a time.
 - **Files**: drop stems, bounces or a whole Logic project (folders are zipped and unzipped automatically) on *Takes & files*. Host → every guest; guest → host. Received files land in `~/Music/Logic Collab/Received/`.
 
+## Who needs what
+
+| | Host (has the Logic project) | Guest |
+|---|---|---|
+| Logic Collab app | ✅ | ✅ |
+| Headphones | ✅ | ✅ |
+| Logic Pro / any DAW | ✅ | **Not needed** |
+| BlackHole 16ch | Only to record guests live into Logic | **Not needed** |
+| BlackHole 2ch | Only for studio sync | **Not needed** |
+
+A guest's app reads their audio interface/mic and MIDI controller directly and streams them to the host. On the host's Mac they appear as BlackHole inputs and a MIDI port named *Logic Collab – <guest>*, so the guest plays and records into the host's Logic without owning Logic. Lossless takes are recorded by the app itself on the guest's Mac.
+
 ## Cameras
+
+Choose which camera to use in the **Cameras** window (works before you join, to preview), from **Session ▸ Camera**, or by right-clicking the camera button on the control bar. It lists built-in, USB, iPhone (Continuity Camera and Desk View) and virtual cameras (Iriun, Camo, OBS), remembers your choice, and switches instantly mid-session without anyone reconnecting.
 
 Click the camera button on the control bar (or the switch in **Cameras**). Everyone's webcam shows in the Cameras window; guests also see the host's camera in the corner of the screen view. Cameras are capped at ~0.9 Mbit/s so audio and the screen share keep priority.
 
