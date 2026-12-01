@@ -25,13 +25,14 @@ struct ViewerWindow: View {
                      : "View only")
                     .font(.caption.bold())
                     .padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(session.guestHasControl ? Color.accentColor : Color.gray.opacity(0.5), in: Capsule())
+                    .background(session.guestHasControl ? Theme.purple : Theme.surfaceRaised, in: Capsule())
                 Button(session.guestHasControl ? "Release control" : "Request control") { session.toggleControl() }
                     .controlSize(.small)
             }
             .padding(8)
         }
         .frame(minWidth: 640, minHeight: 400)
+        .themedWindow()
     }
 }
 

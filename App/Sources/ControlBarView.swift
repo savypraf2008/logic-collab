@@ -39,8 +39,11 @@ struct ControlBarView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.08)))
+        .background(Capsule().fill(Theme.surface))
+        .overlay(Capsule().strokeBorder(Theme.purple.opacity(0.55), lineWidth: 1))
+        .shadow(color: Theme.purple.opacity(0.35), radius: 8)
+        .tint(Theme.purple)
+        .preferredColorScheme(.dark)
         .padding(6)
         .background(FloatingWindowConfigurator(alwaysOnTop: alwaysOnTop))
     }
@@ -59,7 +62,7 @@ struct ControlBarView: View {
         let live = session.micOn && (!session.pushToTalk || session.pttHeld)
         return Image(systemName: live ? "mic.fill" : "mic.slash.fill")
             .frame(width: 18)
-            .foregroundStyle(live ? Color.accentColor : .secondary)
+            .foregroundStyle(live ? Theme.purpleBright : .secondary)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0)
@@ -74,7 +77,7 @@ struct ControlBarView: View {
             .help(session.pushToTalk ? "Hold to talk (right-click to change)" : "Mute / unmute (right-click for push-to-talk)")
     }
 
-    private func iconButton(_ symbol: String, on: Bool, tint: Color = .accentColor, help: String, action: @escaping () -> Void) -> some View {
+    private func iconButton(_ symbol: String, on: Bool, tint: Color = Theme.purpleBright, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).frame(width: 18).foregroundStyle(on ? tint : .secondary)
         }
@@ -99,8 +102,8 @@ struct Meter: View {
     private func bar(_ v: Float) -> some View {
         GeometryReader { g in
             ZStack(alignment: .leading) {
-                Capsule().fill(.quaternary)
-                Capsule().fill(v > 0.98 ? Color.red : v > 0.7 ? .yellow : .green)
+                Capsule().fill(Theme.surfaceRaised)
+                Capsule().fill(v > 0.98 ? Color.red : v > 0.7 ? Theme.purpleBright : Theme.purple)
                     .frame(width: g.size.width * CGFloat(min(1, sqrt(v))))
             }
         }

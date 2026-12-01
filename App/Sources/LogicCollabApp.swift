@@ -1,8 +1,13 @@
+import AppKit
 import SwiftUI
 
 @main
 struct LogicCollabApp: App {
     @StateObject private var session = SessionViewModel()
+
+    init() {
+        NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+    }
 
     var body: some Scene {
         Window("Logic Collab", id: "main") {
@@ -16,6 +21,7 @@ struct LogicCollabApp: App {
                 }
         }
         .handlesExternalEvents(matching: ["room"])
+        .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .help) {
                 Link("Placing takes in Logic (MTC setup)",

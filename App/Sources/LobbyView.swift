@@ -26,6 +26,7 @@ struct LobbyView: View {
             .padding(28)
         }
         .frame(minWidth: 620, minHeight: 520)
+        .themedWindow()
         .onChange(of: session.phase) { _, phase in
             pasted = ""
             if phase == .guestInSession || phase == .hosting { openWindow(id: "control-bar") }
@@ -38,7 +39,8 @@ struct LobbyView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Logic Collab").font(.system(size: 26, weight: .bold))
+                Text("Logic Collab").font(.system(size: 26, weight: .heavy))
+                    .foregroundStyle(LinearGradient(colors: [.white, Theme.purpleBright], startPoint: .leading, endPoint: .trailing))
                 Text("Free peer-to-peer sessions for Logic Pro").foregroundStyle(.secondary)
             }
             Spacer()
@@ -107,20 +109,20 @@ struct LobbyView: View {
     private func choice(_ title: String, _ subtitle: String, _ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 8) {
-                Image(systemName: icon).font(.system(size: 26))
+                Image(systemName: icon).font(.system(size: 26)).foregroundStyle(Theme.purpleBright)
                 Text(title).font(.title3.bold())
                 Text(subtitle).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
             }
             .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
             .padding(16)
-            .background(RoundedRectangle(cornerRadius: 14).fill(.quaternary.opacity(0.6)))
+            .card(radius: 14)
         }
         .buttonStyle(.plain)
     }
 
     private func step(_ n: Int, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("\(n)").font(.caption.bold()).padding(6).background(Circle().fill(.tint.opacity(0.25)))
+            Text("\(n)").font(.caption.bold()).padding(6).background(Circle().fill(Theme.purple))
             Text(text).font(.headline)
         }
     }
@@ -227,7 +229,7 @@ struct ParticipantCard: View {
             }
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(.quaternary.opacity(0.4)))
+        .card(glow: p.controlling || p.liveActive)
     }
 
     @ViewBuilder private var delayLine: some View {
@@ -360,9 +362,10 @@ struct FilesSection: View {
                 Button("Choose files…") { pick() }.controlSize(.small)
             }
             .frame(maxWidth: .infinity, minHeight: 90)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.surface))
             .background(RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [6]))
-                .foregroundStyle(targeted ? Color.accentColor : .secondary.opacity(0.5)))
+                .foregroundStyle(targeted ? Theme.purpleBright : Theme.border))
             .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
                 Task {
                     var urls: [URL] = []
@@ -407,7 +410,7 @@ struct TransferRow: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.4)))
+        .card(radius: 10)
     }
 
     @ViewBuilder private var icon: some View {
@@ -441,7 +444,7 @@ struct CodeBox: View {
             .buttonStyle(.borderedProminent)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.5)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.surfaceRaised))
     }
 }
 
@@ -453,6 +456,10 @@ struct PasteBox: View {
         HStack(alignment: .top) {
             TextEditor(text: $text)
                 .font(.system(.caption, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.surfaceRaised))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.border))
                 .frame(height: 60)
                 .overlay(alignment: .topLeading) {
                     if text.isEmpty { Text(placeholder).foregroundStyle(.tertiary).padding(6).allowsHitTesting(false) }

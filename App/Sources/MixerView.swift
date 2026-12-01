@@ -7,7 +7,7 @@ struct MixerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Mixer").font(.title3.bold())
+            Text("Mixer").font(.title3.weight(.heavy)).foregroundStyle(Theme.purpleBright)
             Text("Your listening levels only. Recording in Logic is unaffected.")
                 .font(.caption).foregroundStyle(.secondary)
             if session.mixer.isEmpty {
@@ -23,19 +23,20 @@ struct MixerView: View {
         }
         .padding(18)
         .frame(minWidth: 420, minHeight: 360)
+        .themedWindow()
     }
 
     private var talkbackStrip: some View {
         VStack(spacing: 8) {
             Image(systemName: session.micOn ? "mic.fill" : "mic.slash.fill")
                 .font(.title2)
-                .foregroundStyle(session.micOn ? Color.accentColor : .secondary)
+                .foregroundStyle(session.micOn ? Theme.purpleBright : .secondary)
             Toggle("Talk", isOn: $session.micOn).toggleStyle(.button)
             Toggle("PTT", isOn: $session.pushToTalk).toggleStyle(.button).help("Push-to-talk: hold the mic button on the control bar")
             Text("My talkback").font(.caption).multilineTextAlignment(.center).frame(width: 80)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12).fill(.quaternary.opacity(0.4)))
+        .card()
     }
 }
 
@@ -61,7 +62,7 @@ private struct Strip: View {
             Text(channel.label).font(.caption).multilineTextAlignment(.center).frame(width: 90).lineLimit(2)
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12).fill(.quaternary.opacity(0.4)))
+        .card(glow: channel.solo)
     }
 }
 
@@ -71,8 +72,10 @@ private struct VerticalFader: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .bottom) {
-                Capsule().fill(.quaternary).frame(width: 6)
-                Capsule().fill(Color.accentColor.opacity(0.7)).frame(width: 6, height: g.size.height * value)
+                Capsule().fill(Theme.surfaceRaised).frame(width: 6)
+                Capsule().fill(LinearGradient(colors: [Theme.purpleDeep, Theme.purpleBright], startPoint: .bottom, endPoint: .top))
+                    .frame(width: 6, height: g.size.height * value)
+                    .shadow(color: Theme.purple.opacity(0.6), radius: 4)
                 RoundedRectangle(cornerRadius: 4).fill(.white).frame(width: 26, height: 12)
                     .shadow(radius: 1)
                     .offset(y: -g.size.height * value + 6)
@@ -93,8 +96,8 @@ private struct VerticalMeter: View {
     var body: some View {
         GeometryReader { g in
             ZStack(alignment: .bottom) {
-                Capsule().fill(.quaternary)
-                Capsule().fill(level > 0.98 ? Color.red : level > 0.7 ? .yellow : .green)
+                Capsule().fill(Theme.surfaceRaised)
+                Capsule().fill(level > 0.98 ? Color.red : level > 0.7 ? Theme.purpleBright : Theme.purple)
                     .frame(height: g.size.height * CGFloat(min(1, sqrt(level))))
             }
         }

@@ -52,6 +52,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .themedWindow()
         .frame(width: 520, height: 560)
     }
 }
