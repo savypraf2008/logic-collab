@@ -77,7 +77,32 @@ final class SessionViewModel: ObservableObject {
     @Published var phase: Phase = .lobby
     @Published var role: PeerRole = .host
     @Published var participants: [Participant] = []
-    @Published var errorMessage: String?
+    @Published var errorMessage: String? { didSet { if errorMessage == nil { permissionHelp = nil } } }
+    /// Which macOS privacy pane the current error is about (shows Open Settings / Quit & Reopen).
+    @Published var permissionHelp: PermissionPane?
+
+    enum PermissionPane: String {
+        case screenRecording = "Privacy_ScreenCapture"
+        case accessibility = "Privacy_Accessibility"
+        case microphone = "Privacy_Microphone"
+        case camera = "Privacy_Camera"
+    }
+
+    func openPrivacySettings(_ pane: PermissionPane) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane.rawValue)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// macOS only applies a new Screen Recording grant to a fresh launch.
+    func relaunch() {
+        let path = Bundle.main.bundlePath
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", path]
+        try? p.run()
+        NSApp.terminate(nil)
+    }
 
     // Talkback
     @Published var micOn = true { didSet { applyMic() } }
@@ -193,8 +218,12 @@ final class SessionViewModel: ObservableObject {
     /// Permissions + capture pipeline. Safe to call twice.
     @MainActor private func prepareHost() async -> Bool {
         if host != nil { return true }
-        guard await ScreenAudioCapture.hasPermission() else {
-            errorMessage = "Screen & System Audio Recording permission is needed to share Logic. Grant it in System Settings ▸ Privacy & Security, then quit and reopen Logic Collab."
+        var screenOK = CGPreflightScreenCaptureAccess()
+        if !screenOK { screenOK = await ScreenAudioCapture.hasPermission() }
+        guard screenOK else {
+            CGRequestScreenCaptureAccess()   // adds Logic Collab to the list in System Settings
+            errorMessage = "Turn on Logic Collab under Screen & System Audio Recording, then click Quit & Reopen (macOS only applies it after a restart). If it's already on, turn it off and on again."
+            permissionHelp = .screenRecording
             return false
         }
         _ = await AVCaptureDevice.requestAccess(for: .audio)
@@ -633,7 +662,8 @@ final class SessionViewModel: ObservableObject {
         guard let link = links.first(where: { $0.id == id }) else { return }
         guard AccessibilityPermission.isGranted else {
             AccessibilityPermission.request()
-            errorMessage = "Allow Logic Collab in System Settings ▸ Privacy & Security ▸ Accessibility, then try again."
+            errorMessage = "Turn on Logic Collab under Accessibility so your guest can control this Mac, then try again. If it's already on, turn it off and on again."
+            permissionHelp = .accessibility
             return
         }
         if controllingID != nil { revokeControl(reason: .hostDisabledControl) }
@@ -658,7 +688,8 @@ final class SessionViewModel: ObservableObject {
         if cameraOn {
             Task { @MainActor in
                 guard await AVCaptureDevice.requestAccess(for: .video) else {
-                    errorMessage = "Allow camera access for Logic Collab in System Settings ▸ Privacy & Security ▸ Camera."
+                    errorMessage = "Turn on Logic Collab under Camera in Privacy & Security."
+                    permissionHelp = .camera
                     cameraOn = false
                     return
                 }

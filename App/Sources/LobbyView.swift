@@ -15,12 +15,25 @@ struct LobbyView: View {
                 UpdateBanner()
                 header
                 if let error = session.errorMessage {
-                    HStack(alignment: .top) {
-                        Label(error, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange).font(.callout).textSelection(.enabled)
-                        Spacer()
-                        Button { session.errorMessage = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .top) {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .foregroundStyle(.orange).font(.callout).textSelection(.enabled)
+                            Spacer()
+                            Button { session.errorMessage = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                        }
+                        if let pane = session.permissionHelp {
+                            HStack {
+                                Button("Open Settings") { session.openPrivacySettings(pane) }
+                                    .buttonStyle(.borderedProminent)
+                                if pane == .screenRecording {
+                                    Button("Quit & Reopen") { session.relaunch() }
+                                }
+                            }
+                        }
                     }
+                    .padding(12)
+                    .card()
                 }
                 content
             }

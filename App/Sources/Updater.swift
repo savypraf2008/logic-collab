@@ -114,6 +114,12 @@ final class Updater: ObservableObject {
                 throw UpdateError("The download is version \(newVersion), not newer than \(currentVersion).")
             }
             try run("/usr/bin/codesign", ["--verify", "--deep", "--strict", newApp.path])
+            // If this copy is signed with the Logic Collab certificate, the update
+            // must be signed by the same certificate (rejects tampered downloads).
+            if let requirement = Self.designatedRequirement(of: Bundle.main.bundleURL),
+               requirement.contains("certificate") {
+                try run("/usr/bin/codesign", ["--verify", "--deep", "-R=\(requirement)", newApp.path])
+            }
 
             // Helper: wait for us to quit, swap the bundle at the same path, relaunch.
             let script = work.appendingPathComponent("swap.sh")
@@ -193,6 +199,21 @@ final class Updater: ObservableObject {
         guard p.terminationStatus == 0 else {
             throw UpdateError("\(URL(fileURLWithPath: tool).lastPathComponent) failed (\(p.terminationStatus)).")
         }
+    }
+
+    /// e.g. identifier "com.logiccollab.app" and certificate root = H"4286…"
+    static func designatedRequirement(of app: URL) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        p.arguments = ["-d", "-r-", app.path]
+        let pipe = Pipe()
+        p.standardOutput = pipe
+        p.standardError = pipe
+        guard (try? p.run()) != nil else { return nil }
+        p.waitUntilExit()
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        guard let line = out.split(separator: "\n").first(where: { $0.hasPrefix("designated => ") }) else { return nil }
+        return String(line.dropFirst("designated => ".count))
     }
 
     static func findApp(in dir: URL, bundleID: String) -> URL? {

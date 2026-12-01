@@ -2,8 +2,14 @@
 # Builds a free, shareable copy of Logic Collab:
 #   dist/LogicCollab-<version>.zip  (universal: Apple Silicon + Intel)
 #
-# It is ad-hoc signed (no $99 Apple Developer account), so the person you send
-# it to has to approve it once in System Settings. Instructions ship inside the zip.
+# Signed with the free, self-made "Logic Collab Signing" certificate from the
+# login keychain (no $99 Apple Developer account). Because every release is
+# signed by the same certificate, macOS keeps Screen Recording / Microphone /
+# Accessibility permissions across updates. Recipients still approve the app
+# once in System Settings on first launch (it isn't notarized).
+#
+# The certificate must be the SAME for every release. Back it up from Keychain
+# Access (export "Logic Collab Signing" as .p12) and never commit it to git.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,10 +28,18 @@ xcodebuild -project LogicCollab.xcodeproj -scheme LogicCollab -configuration Rel
   -derivedDataPath "$DERIVED" ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
   CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=YES build -quiet
 
-echo "→ Ad-hoc signing (inside-out)…"
-find "$APP/Contents/Frameworks" -maxdepth 1 -name "*.framework" -exec codesign --force --sign - {} \; 2>/dev/null || true
-codesign --force --sign - --entitlements App/LogicCollab.entitlements "$APP"
+IDENTITY="${LOGICCOLLAB_SIGN_IDENTITY:-Logic Collab Signing}"
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$IDENTITY\""; then
+  echo "→ Signing with \"$IDENTITY\" (inside-out)…"
+else
+  echo "⚠️  Signing identity \"$IDENTITY\" not found: falling back to ad-hoc."
+  echo "   Users will have to re-grant permissions after installing this build."
+  IDENTITY="-"
+fi
+find "$APP/Contents/Frameworks" -maxdepth 1 -name "*.framework" -exec codesign --force --sign "$IDENTITY" {} \;
+codesign --force --sign "$IDENTITY" --entitlements App/LogicCollab.entitlements "$APP"
 codesign --verify --deep --strict "$APP"
+codesign -dr - "$APP" 2>&1 | grep designated
 lipo -info "$APP/Contents/MacOS/LogicCollab"
 
 ditto "$APP" "$OUT/Logic Collab.app"

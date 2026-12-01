@@ -60,4 +60,4 @@ Guest sends normalized (0…1) coordinates + virtual key codes + modifiers over 
 
 ## Distribution without paying Apple
 
-Ad-hoc signed universal build (`scripts/package.sh`) with hardened runtime off. Recipients approve once via *Privacy & Security ▸ Open Anyway*. Costs: TCC permissions reset on every new build, and each Mac shows a firewall prompt that must be allowed. Upgrading later to Developer ID + notarization ($99/yr) removes all of that with no code changes.
+Universal build (`scripts/package.sh`) signed with a self-made "Logic Collab Signing" certificate (stable designated requirement, so privacy permissions survive updates), hardened runtime off. Recipients approve once via *Privacy & Security ▸ Open Anyway*. Costs: TCC permissions reset on every new build, and each Mac shows a firewall prompt that must be allowed. Upgrading later to Developer ID + notarization ($99/yr) removes all of that with no code changes.

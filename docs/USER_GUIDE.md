@@ -10,7 +10,7 @@ Send the zip from `scripts/package.sh` (Google Drive, Dropbox, WeTransfer, a Git
 
 Everyone should wear **headphones**.
 
-**Updates:** Logic Collab checks GitHub for new versions when it opens (and every 6 hours). When one is out, a banner appears: click **Install & Restart** and it replaces itself in place, so you keep one app at the same location. You can also use *Logic Collab ▸ Check for Updates…*. Because the app is free and not signed with a paid certificate, macOS may ask for Screen Recording / Microphone / Accessibility permission again after an update.
+**Updates:** Logic Collab checks GitHub for new versions when it opens (and every 6 hours). When one is out, a banner appears: click **Install & Restart** and it replaces itself in place, so you keep one app at the same location. You can also use *Logic Collab ▸ Check for Updates…*. From 0.3.2 on, updates keep your Screen Recording / Microphone / Camera / Accessibility permissions (every release is signed with the same Logic Collab certificate). Coming from 0.3.1 or older, you grant them one last time.
 
 ## 2. Connect
 
@@ -121,6 +121,6 @@ Run that twice (or `open -n build/DerivedData/Build/Products/Debug/LogicCollab.a
 | Audio crackles | Host: Settings → 16-bit, screen bitrate 2–3 Mbit/s. The guest's buffer grows automatically after a glitch. |
 | Black screen on guest | Host: grant Screen & System Audio Recording, then quit and reopen the app. |
 | Guest can't control | Host: allow Accessibility for Logic Collab, and turn on *Allow guest to control my Mac*. |
-| Every rebuild re-asks for permissions | Expected with free ad-hoc signing: macOS ties permissions to the exact build. |
+| Keeps asking for Screen Recording even though it's on | The switch belongs to an older build. From 0.3.2 on, every release is signed with the same certificate, so grants stick across updates. Once: in System Settings ▸ Privacy & Security ▸ Screen & System Audio Recording, turn Logic Collab off and on (or remove it and click Host again), then use the app's **Quit & Reopen** button. |
 | Dock shows a blank grid icon for Logic Collab | macOS cached the icon while the app was being replaced. Quit Logic Collab, then in Terminal: `rm -f "$(getconf DARWIN_USER_CACHE_DIR)/com.apple.dock.iconcache"; killall Dock`, and reopen it. |
 | Icon is grey instead of purple | That's your Mac's icon style (System Settings ▸ Appearance ▸ Icon & widget style: Clear). Choose Default to see colors. |
