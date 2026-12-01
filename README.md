@@ -13,14 +13,19 @@ No servers, no accounts, no subscriptions: two people swap a pair of text codes 
 
 | | |
 |---|---|
-| Connect | Copy/paste invite + response codes (no server), STUN, optional TURN |
+| Connect | Copy/paste codes, or **permanent rooms** with a fixed shareable link (encrypted rendezvous, no server of our own); STUN, optional TURN |
+| People | Host + up to **4 guests**; guests hear each other's talkback via the host |
 | Screen | ScreenCaptureKit 60 FPS → H.264, guest viewer window |
-| DAW audio | Lossless 24-bit (or 16-bit) PCM, adaptive jitter buffer, separate DAW/voice volume |
+| DAW audio | Lossless 16/24-bit PCM or bit-exact **32-bit float**, adaptive jitter buffer |
+| Mixer | Per-source level, **mute, solo**, meters; zero-latency self-monitoring for guests |
 | Talkback | Mic both ways with echo cancellation, mute, push-to-talk |
 | Remote control | Mouse, scroll, keyboard + shortcuts; request/grant; host's mouse instantly takes over |
-| Live into Logic | Guest's interface streams losslessly into the host's Logic via BlackHole, at a locked, displayed delay |
-| Remote takes | Guest records 24-bit WAV from their interface → auto-sent to host → BWF-stamped from Logic's MTC for *Move to Recorded Position* |
+| Live into Logic | Each guest's interface inputs (up to 4 each) on their own BlackHole inputs, plus their **MIDI controller** as a Logic MIDI port, at one locked, displayed delay |
+| Files | Drag-and-drop stems, bounces, whole Logic projects, either direction |
+| Remote takes | Guests record 24-bit or 32-bit float WAV from their interface → auto-sent to host → BWF-stamped from Logic's MTC for *Move to Recorded Position* |
 | Distribution | Universal (Apple Silicon + Intel) ad-hoc signed zip, ~13 MB |
+
+Not included: DAW plug-in versions (VST3/AU/AAX). System audio capture already streams exactly what Logic outputs. AAX requires Avid's paid developer program.
 
 How it works, including why takes line up despite 300 ms of latency: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

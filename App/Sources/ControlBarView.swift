@@ -4,12 +4,13 @@ import SwiftUI
 /// Minimal floating bar: status, ping, meters, mic/PTT, control, record, volumes.
 struct ControlBarView: View {
     @EnvironmentObject var session: SessionViewModel
+    @Environment(\.openWindow) private var openWindow
     @AppStorage("alwaysOnTop") private var alwaysOnTop = true
 
     var body: some View {
         HStack(spacing: 12) {
             Circle().fill(statusColor).frame(width: 8, height: 8)
-            if let ms = session.rttMs {
+            if let ms = session.participants.compactMap(\.rttMs).max() {
                 Text("\(Int(ms)) ms").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
             Meter(left: session.dawPeak.0, right: session.dawPeak.1).help("DAW audio level")
@@ -17,10 +18,13 @@ struct ControlBarView: View {
             divider
 
             micButton
-            iconButton(session.guestHasControl ? "cursorarrow.motionlines" : "cursorarrow.slash",
-                       on: session.guestHasControl,
-                       help: session.role == .host ? "Give / take back control" : "Request / release control") {
-                session.toggleControl()
+            if session.role == .guest {
+                iconButton(session.guestHasControl ? "cursorarrow.motionlines" : "cursorarrow.slash",
+                           on: session.guestHasControl, help: "Request / release control of the host's Mac") {
+                    session.toggleControl()
+                }
+            } else if session.participants.contains(where: \.controlling) {
+                iconButton("cursorarrow.motionlines", on: true, help: "Take control back") { session.toggleControl() }
             }
             iconButton(session.isRecordingTake ? "stop.circle.fill" : "record.circle",
                        on: session.isRecordingTake, tint: .red, help: "Record guest take") {
@@ -29,8 +33,7 @@ struct ControlBarView: View {
 
             divider
 
-            if session.role == .guest { volume("DAW", value: $session.dawVolume) }
-            volume("Voice", value: $session.voiceVolume)
+            iconButton("slider.vertical.3", on: false, help: "Mixer") { openWindow(id: "mixer") }
 
             iconButton("pin.fill", on: alwaysOnTop, help: "Always on top") { alwaysOnTop.toggle() }
         }
@@ -45,11 +48,10 @@ struct ControlBarView: View {
     private var divider: some View { Divider().frame(height: 18) }
 
     private var statusColor: Color {
-        switch session.connection {
-        case .connected: .green
-        case .connecting, .waitingForResponse, .new: .yellow
-        case .failed, .disconnected: .red
-        }
+        let states = session.participants.map(\.state)
+        if states.contains(.connected) { return .green }
+        if states.contains(.failed) { return .red }
+        return .yellow
     }
 
     /// Click = mute toggle. With push-to-talk on (right-click menu), hold to talk.
@@ -80,12 +82,6 @@ struct ControlBarView: View {
         .help(help)
     }
 
-    private func volume(_ label: String, value: Binding<Double>) -> some View {
-        HStack(spacing: 4) {
-            Text(label).font(.caption2).foregroundStyle(.secondary)
-            Slider(value: value, in: 0...1).frame(width: 64).controlSize(.mini)
-        }
-    }
 }
 
 struct Meter: View {

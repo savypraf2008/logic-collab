@@ -28,6 +28,10 @@ USE HEADPHONES. Otherwise your mic picks up the music and the other person hears
 
 CONNECTING (no accounts, no server)
 -----------------------------------
+EASIEST: if the host sent you a ROOM LINK, just open it (or paste it under
+Join). You connect automatically whenever their room is open.
+
+WITH CODES:
 HOST (the person with the Logic project open):
   1. Click Host. Copy the invite code (starts with LCI1-) and send it to your
      collaborator over iMessage / WhatsApp / email.
@@ -49,8 +53,12 @@ The guest's performance is recorded on the guest's own Mac in full quality
   4. The WAV appears on the host's Mac in Music ▸ Logic Collab ▸ Takes.
      The guest keeps a copy in Music ▸ Logic Collab ▸ My Takes.
 
-LIVE INTO THE HOST'S LOGIC: turn on "Send my input live into ...'s Logic" and
-the host can record you directly on a Logic track while you play.
+LIVE INTO THE HOST'S LOGIC: choose your inputs, turn on "Send live into
+...'s DAW" (and "Send my MIDI controller" for keyboards/pads). The host records
+you directly on Logic tracks while you play.
+
+HEARING YOURSELF: use your interface's direct monitoring (or "Me (input
+monitor)" in the Mixer). Never listen to yourself through the host: it's late.
 
 If the host turned on Logic's MTC output (see the user guide), the take lands in
 exactly the right place: drag it onto a track, then Edit ▸ Move ▸ To Recorded Position.

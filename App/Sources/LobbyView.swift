@@ -1,29 +1,34 @@
 import AppKit
 import CollabProtocol
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct LobbyView: View {
     @EnvironmentObject var session: SessionViewModel
     @Environment(\.openWindow) private var openWindow
     @State private var pasted = ""
+    @State private var roomName = AppSettings.shared.lastRoomName
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            header
-            if let error = session.errorMessage {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .font(.callout)
-                    .textSelection(.enabled)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                header
+                if let error = session.errorMessage {
+                    HStack(alignment: .top) {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange).font(.callout).textSelection(.enabled)
+                        Spacer()
+                        Button { session.errorMessage = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
+                    }
+                }
+                content
             }
-            content
-            Spacer(minLength: 0)
+            .padding(28)
         }
-        .padding(28)
-        .frame(minWidth: 520, minHeight: 460)
+        .frame(minWidth: 620, minHeight: 520)
         .onChange(of: session.phase) { _, phase in
             pasted = ""
-            if phase == .inSession { openWindow(id: "control-bar") }
+            if phase == .guestInSession || phase == .hosting { openWindow(id: "control-bar") }
         }
         .onChange(of: session.remoteVideoTrack != nil) { _, has in
             if has { openWindow(id: "viewer") }
@@ -38,6 +43,7 @@ struct LobbyView: View {
             }
             Spacer()
             if session.phase != .lobby {
+                Button("Mixer") { openWindow(id: "mixer") }
                 Button("Leave", role: .destructive) { session.leave() }
             }
         }
@@ -47,41 +53,54 @@ struct LobbyView: View {
         switch session.phase {
         case .lobby:
             HStack(spacing: 14) {
-                choice("Host", "I have Logic open and want to share it.", "display") { session.startHosting() }
-                choice("Join", "Someone sent me an invite code.", "person.2.wave.2") { session.startJoining() }
+                choice("Host", "I have Logic open. Invite up to 4 people.", "display") { session.startHosting() }
+                choice("Join", "Someone sent me a code or room link.", "person.2.wave.2") { session.startJoining() }
             }
-            Text("Tip: put on headphones. Your mic hears your speakers otherwise.")
+            GroupBox("Permanent room") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Same link every session: no codes to swap. Guests open it while you have the room open.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    HStack {
+                        TextField("Room name, e.g. praful-studio", text: $roomName).frame(maxWidth: 260)
+                        Button("Open my room") { session.openRoom(named: roomName) }
+                            .disabled(RoomLink.sanitize(roomName).isEmpty)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Text("Wear headphones. Your mic hears your speakers otherwise.")
                 .font(.footnote).foregroundStyle(.secondary)
 
-        case .hostPreparing, .guestPreparing:
+        case .hosting:
+            HostDashboard()
+
+        case .guestPreparing:
             ProgressView("Finding network routes (a few seconds)…")
 
-        case .hostWaitingForResponse(let invite):
-            step(1, "Send this invite code to your collaborator (iMessage, WhatsApp, email…)")
-            CodeBox(code: invite)
-            step(2, "Paste the response code they send back")
-            PasteBox(text: $pasted, placeholder: "LCR1-…")
-            Button("Connect") { session.submitResponse(pasted) }
-                .buttonStyle(.borderedProminent)
-                .disabled(!pasted.contains("LCR1-"))
-
         case .guestPastingInvite:
-            step(1, "Paste the invite code the host sent you")
-            PasteBox(text: $pasted, placeholder: "LCI1-…")
-            Button("Create my response code") { session.submitInvite(pasted) }
-                .buttonStyle(.borderedProminent)
-                .disabled(!pasted.contains("LCI1-"))
+            step(1, "Paste the invite code or room link you were sent")
+            PasteBox(text: $pasted, placeholder: "LCI1-…  or  logiccollab://room/…")
+            Button(pasted.contains("room") || pasted.contains("#") ? "Join room" : "Create my response code") {
+                if pasted.contains("LCI1-") { session.submitInvite(pasted) } else { session.joinRoom(pasted) }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!pasted.contains("LCI1-") && RoomLink.parse(pasted) == nil)
 
         case .guestWaitingToConnect(let response):
-            step(2, "Send this response code back to \(session.peerName.isEmpty ? "the host" : session.peerName)")
+            step(2, "Send this response code back to \(session.peerName.nilIfEmpty ?? "the host")")
             CodeBox(code: response)
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Waiting for them to paste it… (\(session.connection.rawValue))").foregroundStyle(.secondary)
+                Text("Waiting for them to paste it…").foregroundStyle(.secondary)
             }
 
-        case .inSession:
-            SessionDashboard()
+        case .guestJoiningRoom(let name):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Knocking on room “\(name)”… The host needs to have it open.").foregroundStyle(.secondary)
+            }
+
+        case .guestInSession:
+            GuestDashboard()
         }
     }
 
@@ -92,7 +111,7 @@ struct LobbyView: View {
                 Text(title).font(.title3.bold())
                 Text(subtitle).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.leading)
             }
-            .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
             .padding(16)
             .background(RoundedRectangle(cornerRadius: 14).fill(.quaternary.opacity(0.6)))
         }
@@ -103,6 +122,300 @@ struct LobbyView: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("\(n)").font(.caption.bold()).padding(6).background(Circle().fill(.tint.opacity(0.25)))
             Text(text).font(.headline)
+        }
+    }
+}
+
+// MARK: - Host
+
+struct HostDashboard: View {
+    @EnvironmentObject var session: SessionViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let room = session.room {
+                GroupBox("Room “\(room.name)” is open") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Send this link (works every session). Guests join automatically, up to \(SessionViewModel.maxGuests).")
+                            .font(.callout).foregroundStyle(.secondary)
+                        CodeBox(code: room.webURL(base: AppSettings.roomWebBase).absoluteString)
+                        Text("App link (if they already have the app): \(room.appURL.absoluteString)")
+                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            HStack {
+                Text("People").font(.headline)
+                Spacer()
+                Toggle("Accept control requests", isOn: $session.autoAcceptControl).toggleStyle(.switch).controlSize(.small)
+                Button("Invite someone") { session.inviteAnother() }.disabled(!session.canInviteMore)
+            }
+            if session.participants.isEmpty {
+                Text(session.room == nil ? "Click “Invite someone” to make a code." : "Waiting for someone to open your room link…")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(session.participants) { ParticipantCard(p: $0) }
+
+            mtcStatus
+            if !session.virtualDeviceInstalled {
+                GroupBox {
+                    VStack(alignment: .leading) {
+                        Text("To record guests live in Logic, install the free BlackHole virtual audio device (16ch gives each of 4 guests their own inputs):")
+                        CodeBox(code: "brew install --cask blackhole-16ch")
+                    }
+                }
+            }
+            TakeButton()
+            FilesSection()
+        }
+    }
+
+    private var mtcStatus: some View {
+        HStack(spacing: 6) {
+            Image(systemName: session.mtcActive ? "checkmark.circle.fill" : "clock.badge.questionmark")
+                .foregroundStyle(session.mtcActive ? .green : .secondary)
+            Text(session.mtcActive ? "Receiving Logic's timecode: guest takes will be auto-placed"
+                                   : "Logic timecode not detected (needed to auto-place takes; see Help)")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct ParticipantCard: View {
+    @EnvironmentObject var session: SessionViewModel
+    let p: Participant
+    @State private var response = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Circle().fill(color).frame(width: 9, height: 9)
+                Text(p.name).font(.headline)
+                Text(stateText).foregroundStyle(.secondary).font(.callout)
+                if let rtt = p.rttMs { Text("· \(Int(rtt)) ms").foregroundStyle(.secondary).font(.callout) }
+                Spacer()
+                if p.state == .connected {
+                    Button(p.controlling ? "Take control back" : "Give control") { session.toggleControl(for: p.id) }
+                }
+                Button { session.removeParticipant(p.id) } label: { Image(systemName: "xmark.circle") }
+                    .buttonStyle(.plain).help("Remove")
+            }
+
+            if let code = p.inviteCode {
+                Text("1. Send this invite code to them:").font(.callout)
+                CodeBox(code: code)
+                Text("2. Paste the response code they send back:").font(.callout)
+                HStack {
+                    PasteBox(text: $response, placeholder: "LCR1-…")
+                    Button("Connect") { session.submitResponse(response, for: p.id) }
+                        .buttonStyle(.borderedProminent).disabled(!response.contains("LCR1-"))
+                }
+            }
+
+            if p.liveActive {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Live audio on **\(p.liveDevice ?? "BlackHole") \(p.liveInputs ?? "")**. In Logic, set that as the track input and record.",
+                          systemImage: "waveform").font(.callout)
+                    delayLine
+                }
+            }
+            if p.midiActive {
+                Label("MIDI on input port **\(p.midiPort ?? "")**. Pick it on a software-instrument track (or All Inputs).",
+                      systemImage: "pianokeys").font(.callout)
+                if !p.liveActive { delayLine }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(.quaternary.opacity(0.4)))
+    }
+
+    @ViewBuilder private var delayLine: some View {
+        if let ms = p.delayMs {
+            let fix = -(ms + Int(session.settings.syncOffsetMs))
+            HStack {
+                Text("Arrives exactly **\(ms) ms** late → after recording set **Region ▸ Delay** to **\(fix) ms**.")
+                    .font(.callout).textSelection(.enabled)
+                if p.dropped > 0 { Text("\(p.dropped) late packets").font(.caption).foregroundStyle(.orange) }
+                Button("Re-measure") { session.relockDelay(for: p.id) }.controlSize(.small)
+            }
+        } else {
+            Text("Measuring the delay (3 s)…").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private var color: Color {
+        switch p.state {
+        case .connected: .green
+        case .failed, .disconnected: .red
+        default: .yellow
+        }
+    }
+
+    private var stateText: String {
+        switch p.state {
+        case .new: "making invite…"
+        case .waitingForResponse: p.viaRoom ? "joining via room…" : "waiting for response code"
+        case .connecting: "connecting…"
+        case .connected: p.controlling ? "connected · controlling your Mac" : "connected"
+        case .disconnected: "disconnected"
+        case .failed: "connection failed"
+        }
+    }
+}
+
+// MARK: - Guest
+
+struct GuestDashboard: View {
+    @EnvironmentObject var session: SessionViewModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Circle().fill(session.participants.first?.state == .connected ? .green : .orange).frame(width: 9, height: 9)
+                Text("Joined \(session.peerName.nilIfEmpty ?? "host")").font(.headline)
+                if let rtt = session.participants.first?.rttMs { Text("\(Int(rtt)) ms round trip").foregroundStyle(.secondary) }
+                Spacer()
+                Button("Show screen") { openWindow(id: "viewer") }
+            }
+
+            GroupBox("My instrument / mic") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Audio interface", selection: $session.selectedInputDevice) {
+                        ForEach(session.inputDevices) { d in Text("\(d.name) (\(d.inputChannels) in)").tag(Optional(d.id)) }
+                    }
+                    .frame(maxWidth: 420)
+                    HStack(spacing: 4) {
+                        Text("Inputs:").font(.callout)
+                        ForEach(0..<min(session.inputChannelCount, 16), id: \.self) { ch in
+                            Toggle("\(ch + 1)", isOn: Binding(
+                                get: { session.selectedChannels.contains(ch) },
+                                set: { on in
+                                    if on { session.selectedChannels.insert(ch) }
+                                    else if session.selectedChannels.count > 1 { session.selectedChannels.remove(ch) }
+                                }))
+                            .toggleStyle(.button).controlSize(.small)
+                        }
+                        Meter(left: session.inputPeak, right: session.inputPeak).padding(.leading, 6)
+                    }
+                    Toggle("Send live into \(session.peerName.nilIfEmpty ?? "the host")'s DAW (they record me on a track)", isOn: $session.sendLiveInput)
+                    if let routing = session.myRouting {
+                        Text(routing).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("Send my MIDI controller to their DAW", isOn: $session.sendMIDI)
+                    if session.sendMIDI {
+                        Text(session.midiSources.isEmpty ? "No MIDI devices found. Plug one in."
+                                                         : "Sending: " + session.midiSources.joined(separator: ", "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("Hear yourself with your interface's direct monitoring, or turn up “Me (input monitor)” in the Mixer. Never through the host: that would be late.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Max 4 inputs are sent live. Takes record every selected input.").font(.caption2).foregroundStyle(.tertiary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack {
+                Text("Jitter buffer: \(Int(session.bufferMs)) ms").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button(session.guestHasControl ? "Release control" : "Request control") { session.toggleControl() }
+            }
+            TakeButton()
+            FilesSection()
+        }
+    }
+}
+
+// MARK: - Shared pieces
+
+struct TakeButton: View {
+    @EnvironmentObject var session: SessionViewModel
+
+    var body: some View {
+        HStack {
+            Button { session.toggleTake() } label: {
+                Label(session.isRecordingTake ? "Stop take" : "Record lossless take",
+                      systemImage: session.isRecordingTake ? "stop.circle.fill" : "record.circle")
+            }
+            .tint(.red).buttonStyle(.borderedProminent)
+            Text(session.role == .host
+                 ? "Every guest records on their own Mac (no network glitches, \(session.settings.takeFloat32 ? "32-bit float" : "24-bit")); the WAVs come to you, auto-placed via Logic's timecode."
+                 : "Records your selected inputs on this Mac and sends the WAV to the host when you stop.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct FilesSection: View {
+    @EnvironmentObject var session: SessionViewModel
+    @State private var targeted = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Takes & files").font(.headline)
+            VStack(spacing: 4) {
+                Image(systemName: "tray.and.arrow.down").font(.title2)
+                Text("Drop stems, bounces or a whole Logic project here to send them")
+                    .font(.callout)
+                Button("Choose files…") { pick() }.controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, minHeight: 90)
+            .background(RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [6]))
+                .foregroundStyle(targeted ? Color.accentColor : .secondary.opacity(0.5)))
+            .onDrop(of: [.fileURL], isTargeted: $targeted) { providers in
+                Task {
+                    var urls: [URL] = []
+                    for p in providers {
+                        if let item = try? await p.loadItem(forTypeIdentifier: UTType.fileURL.identifier),
+                           let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                            urls.append(url)
+                        }
+                    }
+                    await MainActor.run { session.sendFiles(urls) }
+                }
+                return true
+            }
+            ForEach(session.transfers) { TransferRow(item: $0) }
+        }
+    }
+
+    private func pick() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        if panel.runModal() == .OK { session.sendFiles(panel.urls) }
+    }
+}
+
+struct TransferRow: View {
+    let item: TransferItem
+
+    var body: some View {
+        HStack(alignment: .top) {
+            icon
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).font(.callout.bold()).lineLimit(1)
+                Text("\(item.incoming ? "from" : "to") \(item.peerName.nilIfEmpty ?? "peer")").font(.caption).foregroundStyle(.secondary)
+                if !item.detail.isEmpty { Text(item.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+                if case .transferring(let p) = item.status { ProgressView(value: p).frame(maxWidth: 240) }
+                if case .failed(let reason) = item.status { Text(reason).font(.caption).foregroundStyle(.orange) }
+            }
+            Spacer()
+            if let url = item.url, case .done = item.status {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.4)))
+    }
+
+    @ViewBuilder private var icon: some View {
+        switch item.status {
+        case .recording: Image(systemName: "record.circle.fill").foregroundStyle(.red)
+        case .transferring: Image(systemName: item.incoming ? "arrow.down.circle" : "arrow.up.circle").foregroundStyle(.blue)
+        case .done(let placed): Image(systemName: placed ? "checkmark.seal.fill" : "checkmark.circle").foregroundStyle(.green)
+        case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.orange)
         }
     }
 }
@@ -119,7 +432,7 @@ struct CodeBox: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: 70)
+            .frame(height: code.count > 120 ? 64 : 22)
             Button(copied ? "Copied" : "Copy") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(code, forType: .string)
@@ -140,165 +453,11 @@ struct PasteBox: View {
         HStack(alignment: .top) {
             TextEditor(text: $text)
                 .font(.system(.caption, design: .monospaced))
-                .frame(height: 70)
+                .frame(height: 60)
                 .overlay(alignment: .topLeading) {
                     if text.isEmpty { Text(placeholder).foregroundStyle(.tertiary).padding(6).allowsHitTesting(false) }
                 }
             Button("Paste") { text = NSPasteboard.general.string(forType: .string) ?? "" }
         }
     }
-}
-
-/// Shown in the main window once connected.
-struct SessionDashboard: View {
-    @EnvironmentObject var session: SessionViewModel
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Circle().fill(session.connection == .connected ? .green : .orange).frame(width: 9, height: 9)
-                Text("\(session.role == .host ? "Hosting" : "Joined") — \(session.peerName.isEmpty ? "peer" : session.peerName)")
-                    .font(.headline)
-                if let rtt = session.rttMs { Text("\(Int(rtt)) ms round trip").foregroundStyle(.secondary) }
-                Spacer()
-                if session.role == .guest { Button("Show screen") { openWindow(id: "viewer") } }
-                Button("Control bar") { openWindow(id: "control-bar") }
-            }
-
-            if session.role == .host {
-                Toggle("Let \(session.peerName.isEmpty ? "guest" : session.peerName) control my Mac (edit my Logic)", isOn: $session.allowGuestControl)
-                if session.guestHasControl {
-                    Text("They're in control now. Move your mouse to take it back.").font(.caption).foregroundStyle(.secondary)
-                }
-                LiveInputPanel()
-                HStack(spacing: 6) {
-                    Image(systemName: session.mtcActive ? "checkmark.circle.fill" : "clock.badge.questionmark")
-                        .foregroundStyle(session.mtcActive ? .green : .secondary)
-                    Text(session.mtcActive ? "Receiving Logic's timecode: takes will be auto-placed"
-                                           : "Logic timecode not detected (needed to auto-place takes; see Help ▸ Placing takes)")
-                        .font(.callout).foregroundStyle(.secondary)
-                }
-            } else {
-                HStack {
-                    Picker("Record from", selection: $session.selectedInputDevice) {
-                        ForEach(session.inputDevices) { d in Text(d.name).tag(Optional(d.id)) }
-                    }
-                    .frame(maxWidth: 320)
-                    Toggle("Stereo (inputs 1+2)", isOn: $session.recordStereo)
-                }
-                Toggle("Send my input live into \(session.peerName.isEmpty ? "the host" : session.peerName)'s Logic", isOn: $session.sendLiveInput)
-                Text("They record you directly on a Logic track. Monitor yourself through your interface (direct monitoring), not through them.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Text("Jitter buffer: \(Int(session.bufferMs)) ms").font(.caption).foregroundStyle(.secondary)
-            }
-
-            HStack {
-                Button {
-                    session.toggleTake()
-                } label: {
-                    Label(session.isRecordingTake ? "Stop take" : "Record guest take",
-                          systemImage: session.isRecordingTake ? "stop.circle.fill" : "record.circle")
-                }
-                .tint(.red)
-                .buttonStyle(.borderedProminent)
-                Text(session.role == .host
-                     ? "Start the take, then press Play in Logic. The guest records losslessly on their Mac and the WAV comes to you."
-                     : "Records your interface in 24-bit lossless and sends it to the host when you stop.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Text("Takes").font(.headline)
-            if session.takes.isEmpty {
-                Text("No takes yet.").foregroundStyle(.secondary)
-            }
-            ScrollView {
-                VStack(spacing: 6) {
-                    ForEach(session.takes) { TakeRow(take: $0) }
-                }
-            }
-        }
-    }
-}
-
-struct TakeRow: View {
-    let take: TakeItem
-
-    var body: some View {
-        HStack(alignment: .top) {
-            icon
-            VStack(alignment: .leading, spacing: 2) {
-                Text(take.url?.lastPathComponent ?? "Take \(take.id)").font(.callout.bold())
-                if !take.detail.isEmpty { Text(take.detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
-                if case .transferring(let p) = take.status { ProgressView(value: p).frame(maxWidth: 240) }
-                if case .failed(let reason) = take.status { Text(reason).font(.caption).foregroundStyle(.orange) }
-            }
-            Spacer()
-            if let url = take.url, case .saved = take.status {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
-            }
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.4)))
-    }
-
-    @ViewBuilder private var icon: some View {
-        switch take.status {
-        case .recording: Image(systemName: "record.circle.fill").foregroundStyle(.red)
-        case .transferring: Image(systemName: "arrow.down.circle").foregroundStyle(.blue)
-        case .saved(let placed): Image(systemName: placed ? "checkmark.seal.fill" : "checkmark.circle").foregroundStyle(.green)
-        case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.orange)
-        }
-    }
-}
-
-/// Host: status + instructions for recording the guest live in Logic.
-struct LiveInputPanel: View {
-    @EnvironmentObject var session: SessionViewModel
-
-    var body: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 8) {
-                if !session.virtualDeviceInstalled {
-                    Label("To record your guest live in Logic, install the free BlackHole virtual audio device:", systemImage: "info.circle")
-                    CodeBox(code: "brew install --cask blackhole-2ch")
-                } else if !session.guestLiveActive {
-                    Text("When \(guest) turns on “Send my input live”, their audio arrives on Logic's **\(session.liveDeviceName ?? "BlackHole 2ch")** input.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    HStack {
-                        Image(systemName: "waveform").foregroundStyle(.green)
-                        Text("\(guest) is live on **\(session.liveDeviceName ?? "BlackHole")** inputs 1–2").font(.callout)
-                        Spacer()
-                        Text("Hear them").font(.caption).foregroundStyle(.secondary)
-                        Slider(value: $session.monitorGuestVolume, in: 0...1).frame(width: 90).controlSize(.small)
-                    }
-                    if let ms = session.liveDelayMs {
-                        let fix = -(ms + Int(session.settings.syncOffsetMs))
-                        Text("Recordings arrive exactly **\(ms) ms** late. After recording, select the region and set **Region ▸ Delay** to **\(fix) ms** in Logic's inspector.")
-                            .font(.callout)
-                            .textSelection(.enabled)
-                        HStack {
-                            if session.liveDropped > 0 {
-                                Text("\(session.liveDropped) late packets dropped").font(.caption).foregroundStyle(.orange)
-                            }
-                            Button("Re-measure delay") { session.relockLiveDelay() }.controlSize(.small)
-                        }
-                    } else {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text("Measuring the delay (3 s)…").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Text("Logic setup: Settings ▸ Audio ▸ Input Device = \(session.liveDeviceName ?? "BlackHole 2ch") (or an Aggregate Device that includes it), new audio track with input 1 (or 1–2), record-enable it, and turn **off** its Input Monitoring so your guest doesn't hear themselves echo back.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Text("Record guest live in Logic").font(.headline)
-        }
-    }
-
-    private var guest: String { session.peerName.isEmpty ? "Your guest" : session.peerName }
 }

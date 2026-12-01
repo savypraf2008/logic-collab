@@ -207,3 +207,26 @@ extension CollabProtocolTests {
         XCTAssertEqual(player.stats.latePackets, 1)
     }
 }
+
+extension CollabProtocolTests {
+    func testFloat32PacketIsBitExact() throws {
+        let samples: [Float] = [0.1, -1.5, 3.25, 1e-9]  // float keeps >0 dBFS and tiny values
+        let d = try XCTUnwrap(AudioPacket.decode(AudioPacket(sequence: 0, hostSampleTime: 0, sampleRate: 48000, channels: 2,
+                                                             format: .float32, samples: samples).encoded()))
+        XCTAssertEqual(d.samples, samples)
+    }
+
+    func testFloatWAVReadsBack() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("lc-f32-\(UUID()).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let w = try WAVWriter(url: url, sampleRate: 96000, channels: 1, float32: true)
+        try w.write(interleaved: [0.5, -0.25, 1.5])
+        try w.finish()
+        let f = try AVAudioFile(forReading: url)
+        XCTAssertEqual(f.length, 3)
+        XCTAssertEqual(f.fileFormat.settings[AVLinearPCMIsFloatKey] as? Bool, true)
+        let buf = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 3)!
+        try f.read(into: buf)
+        XCTAssertEqual(buf.floatChannelData![0][2], 1.5)
+    }
+}

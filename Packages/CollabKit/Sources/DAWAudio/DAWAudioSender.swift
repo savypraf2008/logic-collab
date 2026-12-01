@@ -24,7 +24,8 @@ public final class DAWAudioSender: @unchecked Sendable {
 
     /// Keep each packet under ~1 KB so it fits in one SCTP chunk: a lost
     /// fragment would otherwise drop the whole message.
-    var framesPerPacket: Int { max(64, 960 / (channels * format.bytesPerSample)) }
+    /// Many-channel streams accept a second fragment rather than tiny packets.
+    var framesPerPacket: Int { max(48, 960 / (channels * format.bytesPerSample)) }
 
     /// `buffer` is float32 non-interleaved (what SCK delivers). `hostTime` is the
     /// buffer's presentation time on the host clock, in seconds.

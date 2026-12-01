@@ -10,38 +10,36 @@ Send the zip from `scripts/package.sh` (Google Drive, Dropbox, WeTransfer, a Git
 
 Everyone should wear **headphones**.
 
-## 2. Connect (no server, no accounts)
+## 2. Connect
 
-| Host (has the Logic project) | Guest |
-|---|---|
-| **Host** → copy the `LCI1-…` invite code → send it in any chat app | |
-| | **Join** → paste invite → **Create my response code** → send the `LCR1-…` code back |
-| Paste the response → **Connect** | Wait — the host's screen opens automatically |
+**Quick (codes):** Host → **Invite someone** → send the `LCI1-…` code; the guest clicks **Join**, pastes it, sends back the `LCR1-…` response; the host pastes it next to that person → **Connect**. Repeat **Invite someone** for up to **4 guests**.
 
-Each pair of codes works once. To reconnect, both click **Leave** and repeat.
+**Permanent room (same link every time):** Host types a room name under *Permanent room* → **Open my room** and shares the link once. Guests open the link (or paste it under **Join**) whenever the room is open and connect automatically, with no codes. Links look like `https://savypraf2008.github.io/logic-collab/room.html#praful-studio?k=…` or `logiccollab://room/praful-studio?k=…`. The `k=` part is the room's secret; only people with the full link can join. Rooms use the free ntfy.sh relay only to swap the encrypted connection codes. All audio, video and files go directly between Macs.
 
 ## 3. In a session
 
-- **Floating control bar**: connection dot + round-trip ms, DAW level meter, mic (click = mute; right-click → push-to-talk, then hold), control, record, volume sliders (guest: DAW and Voice separately), pin = always on top.
-- **DAW audio** reaches the guest as lossless PCM (24-bit by default) with an adaptive buffer, typically 80–200 ms behind the host on intercontinental links.
-- **Remote control (guest edits the host's Logic)**: the host turns on *Let … control my Mac* (needs Accessibility permission once). Control passes to the guest immediately; their mouse, scroll and keyboard shortcuts (Cmd/Opt/Ctrl/Shift) then go to the host's Mac. The host moving their own mouse takes control back; the guest can click **Request control** to get it again.
+- **Floating control bar**: connection dot + round trip, DAW level, mic (click = mute; right-click → push-to-talk), control, record, **mixer**, always-on-top.
+- **Mixer** (button on the bar or main window): your own listening levels with **mute** and **solo**, like a console.
+  - Guest: host's DAW, host's voice, every other guest's voice, *Me (input monitor)*
+  - Host: each guest's voice and each guest's live instrument
+- **DAW audio** reaches guests as lossless PCM: 24-bit by default, 16-bit for slow links, or **32-bit float** (bit-exact) in Settings.
+- **Remote control (editing the host's Logic)**: host clicks **Give control** next to a person (or leaves *Accept control requests* on and they click **Request control**). Their mouse, scroll and shortcuts (Cmd/Opt/Ctrl/Shift) go to the host's Mac. The host moving their own mouse takes control back. One person at a time.
+- **Files**: drop stems, bounces or a whole Logic project (folders are zipped and unzipped automatically) on *Takes & files*. Host → every guest; guest → host. Received files land in `~/Music/Logic Collab/Received/`.
 
-## 3b. Recording the guest live, straight into Logic
+## Monitoring: who hears what, and when
 
-The guest's instrument/mic streams losslessly into the host's Logic as an ordinary input, so the host records it on a normal audio track.
+Sound takes time to cross the internet (roughly 80–200 ms one way to India or Australia, plus a small buffer). The app is built around that:
 
-**Host, one time:** install the free BlackHole virtual audio device: `brew install --cask blackhole-2ch` (or the installer from existential.audio).
+| Who | Hears | Delay |
+|---|---|---|
+| **Guest** | Host's DAW | ~100–250 ms behind the host. The guest doesn't notice: the music is simply what they play along to. |
+| **Guest** | **Themselves** | **~0 ms**, via their interface's *direct monitoring* switch, or *Me (input monitor)* in the Mixer (~5–10 ms, all on their own Mac). **Never through the host.** |
+| **Host** | The guest's live playing | One full round trip late (≈2× the above), so it sounds slightly behind the beat. That's physics; the *recording* is corrected (below). |
+| Everyone | Talking | Like a phone call: short pauses between turns. |
 
-**Host, in Logic:**
-1. *Logic Pro ▸ Settings ▸ Audio ▸ Devices* → **Input Device: BlackHole 2ch**. If you also record your own interface, make an Aggregate Device in Audio MIDI Setup with your interface + BlackHole 2ch and pick that.
-2. New audio track → input **1** (mono) or **1–2** (stereo, if the guest ticked Stereo) of BlackHole. Record-enable it.
-3. Turn **off** Input Monitoring on that track. Otherwise the guest hears themselves echo back half a second later. Use the app's *Hear them* slider to listen to the guest.
+So the guest plays **in time with what they hear**, and the app knows exactly what they heard (every audio packet carries the host's clock). That's why recordings can be put back exactly on the beat, even though the host hears them late live.
 
-**Guest:** pick the interface under *Record from* and turn on **Send my input live into …'s Logic**. Use your interface's direct monitoring to hear yourself.
-
-**Fixing the delay:** the guest plays in time with what they hear, but their sound has to travel back, so it reaches Logic late. The app locks that lateness to one exact number after 3 seconds and shows it, e.g. *"arrive exactly 430 ms late → set Region ▸ Delay to −430 ms"*. After recording, select the guest's region(s) and enter that value in the Region inspector's **Delay**. It stays the same all session unless you press *Re-measure delay*.
-
-What the host hears live is still late relative to the beat (physics), but the recording lines up after the fix. For perfect, glitch-free quality on long or important takes, use **Record guest take** too: it records on the guest's Mac with no network involved.
+**Guest rule of thumb:** headphones, direct monitoring on, and keep the host's DAW in your mix. Don't ask the host to monitor you through Logic: you'd hear yourself echo ~half a second late. The host should turn *Input Monitoring* off on guest tracks.
 
 ## 4. Recording a guest take
 

@@ -19,6 +19,8 @@ public final class TakeRecorder: @unchecked Sendable {
 
     /// Input channels to record, 0-based. [0] = mono input 1, [0, 1] = stereo 1+2.
     public var channelSelection: [Int] = [0]
+    /// Record takes as 32-bit float WAV instead of 24-bit.
+    public var float32 = false
     public private(set) var isRecording = false
     public private(set) var peak: Float = 0
     /// Live input level even when not recording (for the meter).
@@ -35,6 +37,16 @@ public final class TakeRecorder: @unchecked Sendable {
     private var converter: AVAudioConverter?
 
     private let engine = AVAudioEngine()
+    private let monitorMixer = AVAudioMixerNode()
+    private var monitorConnected = false
+
+    /// Zero-network self-monitoring: your own input straight to your headphones
+    /// (a few ms, like a hardware mixer), alongside the host's delayed DAW stream.
+    /// Leave at 0 if your interface does direct monitoring.
+    public var monitorVolume: Float {
+        get { monitorMixer.outputVolume }
+        set { monitorMixer.outputVolume = newValue }
+    }
     private var writer: WAVWriter?
     private var hostTimeAtFirstSample: Double?
     private var awaitingFirstBuffer = false
@@ -43,6 +55,8 @@ public final class TakeRecorder: @unchecked Sendable {
 
     public init(player: DAWAudioPlayer?) {
         self.player = player
+        engine.attach(monitorMixer)
+        monitorMixer.outputVolume = 0
     }
 
     public var inputChannelCount: Int {
@@ -52,6 +66,10 @@ public final class TakeRecorder: @unchecked Sendable {
     public func setInputDevice(_ id: AudioDeviceID) throws {
         let wasRunning = engine.isRunning
         stopMonitoring()
+        if monitorConnected {
+            engine.disconnectNodeInput(monitorMixer)
+            monitorConnected = false
+        }
         try engine.inputNode.auAudioUnit.setDeviceID(id)
         if wasRunning { try startMonitoring() }
     }
@@ -63,6 +81,11 @@ public final class TakeRecorder: @unchecked Sendable {
         let format = input.inputFormat(forBus: 0)
         input.installTap(onBus: 0, bufferSize: 512, format: format) { [weak self] buffer, when in
             self?.handle(buffer, when: when)
+        }
+        if !monitorConnected, format.channelCount > 0 {
+            engine.connect(input, to: monitorMixer, format: format)
+            engine.connect(monitorMixer, to: engine.mainMixerNode, format: nil)
+            monitorConnected = true
         }
         engine.prepare()
         try engine.start()
@@ -79,7 +102,8 @@ public final class TakeRecorder: @unchecked Sendable {
         let available = inputChannelCount
         let channels = channelSelection.filter { $0 < available }
         let selection = channels.isEmpty ? [0] : channels
-        let w = try WAVWriter(url: url, sampleRate: rate, channels: selection.count, description: "Logic Collab guest take")
+        let w = try WAVWriter(url: url, sampleRate: rate, channels: selection.count, float32: float32,
+                              description: "Logic Collab guest take")
         queue.sync {
             channelSelection = selection
             writer = w

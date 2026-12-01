@@ -12,6 +12,8 @@ public protocol PeerSessionDelegate: AnyObject {
     func peerSession(_ session: PeerSession, didReceiveFileChunk data: Data)
     /// Called on a WebRTC thread — keep it fast.
     func peerSession(_ session: PeerSession, didReceiveGuestAudio data: Data)
+    /// Called on a WebRTC thread — keep it fast.
+    func peerSession(_ session: PeerSession, didReceiveVoice data: Data)
     func peerSession(_ session: PeerSession, didUpdateRTT ms: Double)
 }
 
@@ -71,6 +73,7 @@ public final class PeerSession: NSObject {
             makeChannel(.dawAudio, ordered: false, maxRetransmits: 0)
             makeChannel(.files, ordered: true, maxRetransmits: nil)
             makeChannel(.guestAudio, ordered: false, maxRetransmits: 0)
+            makeChannel(.voice, ordered: false, maxRetransmits: 0)
         }
     }
 
@@ -183,6 +186,11 @@ public final class PeerSession: NSObject {
     public func sendGuestAudio(_ data: Data) {
         guard let dc = channels[.guestAudio], dc.bufferedAmount < 64_000 else { return }
         send(data, on: .guestAudio)
+    }
+
+    public func sendVoice(_ data: Data) {
+        guard let dc = channels[.voice], dc.bufferedAmount < 64_000 else { return }
+        send(data, on: .voice)
     }
 
     /// Reliable file bytes. Waits while the channel buffer is full.
@@ -320,6 +328,8 @@ extension PeerSession: RTCDataChannelDelegate {
             delegate?.peerSession(self, didReceiveDAWAudio: buffer.data)
         case .guestAudio:
             delegate?.peerSession(self, didReceiveGuestAudio: buffer.data)
+        case .voice:
+            delegate?.peerSession(self, didReceiveVoice: buffer.data)
         case .files:
             let data = buffer.data
             notify { $0.peerSession(self, didReceiveFileChunk: data) }

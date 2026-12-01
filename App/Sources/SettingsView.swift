@@ -14,16 +14,18 @@ struct SettingsView: View {
                 Picker("DAW audio quality", selection: settings.$dawFormatRaw) {
                     Text("Lossless 24-bit (≈2.3 Mbit/s)").tag(Int(AudioPacket.Format.pcm24.rawValue))
                     Text("Lossless 16-bit (≈1.5 Mbit/s)").tag(Int(AudioPacket.Format.pcm16.rawValue))
+                    Text("32-bit float, bit-exact (≈3.1 Mbit/s)").tag(Int(AudioPacket.Format.float32.rawValue))
                 }
+                Toggle("Record guest takes as 32-bit float WAV", isOn: settings.$takeFloat32)
                 HStack {
                     Text("Max screen bitrate")
                     Slider(value: settings.$videoMbps, in: 1...12, step: 1)
                     Text("\(Int(settings.videoMbps)) Mbit/s").monospacedDigit().frame(width: 80, alignment: .trailing)
                 }
             } header: {
-                Text("Host stream")
+                Text("Audio quality")
             } footer: {
-                Text("If audio crackles or the screen stutters over a long-distance link, try 16-bit and 2–3 Mbit/s. Applies to the next session.")
+                Text("If audio crackles or the screen stutters over a long-distance link, try 16-bit and 2–3 Mbit/s. Applies to the next session. The same format is used for guests' live input. With 4 guests the host uploads one stream per guest: budget ~8 Mbit/s each at 24-bit.")
             }
 
             Section {

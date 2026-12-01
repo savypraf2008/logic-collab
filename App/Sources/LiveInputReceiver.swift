@@ -3,84 +3,93 @@ import CoreAudio
 import DAWAudio
 import Foundation
 
-/// Host: plays the guest's live input into a virtual audio device (BlackHole) so
-/// Logic can record it on a normal audio track, and into the host's headphones.
+/// Host: plays one guest's live input into a virtual audio device (BlackHole) on
+/// that guest's own inputs, so Logic records it on a normal track; plus a
+/// monitor copy to the host's headphones.
 ///
 /// Timing: each guest packet is stamped with the host time of the DAW audio the
 /// guest was hearing. The Logic feed plays every packet exactly `lockedDelay`
-/// after that time. So a take recorded in Logic is late by one constant amount,
-/// shown in the app, which a negative region Delay in Logic cancels.
+/// after that time, so recordings are late by one constant, displayed amount.
 final class LiveInputReceiver: @unchecked Sendable {
-    private(set) var logicFeed: DAWAudioPlayer?
-    private(set) var monitor: DAWAudioPlayer?
+    let logicFeed: DAWAudioPlayer
+    let monitor: DAWAudioPlayer
+    let deviceName: String
+    /// 0-based first device channel (Logic shows it as input firstChannel+1).
+    let firstChannel: Int
+    let channels: Int
     private(set) var lockedDelay: Double?
     private var firstPacketAt: Double?
-    let deviceName: String
 
-    init?(deviceNameContains match: String = "BlackHole") {
-        let candidates = AudioDevices.outputs.filter { $0.name.localizedCaseInsensitiveContains(match) }
-        // Prefer the 2-channel BlackHole: guest audio lands on Logic inputs 1-2.
-        guard let device = candidates.first(where: { $0.name.contains("2ch") }) ?? candidates.first else {
-            return nil
+    /// Virtual devices in order of preference. 16ch gives each of 4 guests 4 inputs.
+    static func pickDevice(channels: Int, slot: Int) -> (AudioDevice, Int)? {
+        let outs = AudioDevices.outputs.filter { $0.name.localizedCaseInsensitiveContains("BlackHole") }
+        let stride = 4
+        if let big = outs.filter({ $0.outputChannels >= slot * stride && $0.outputChannels > 2 })
+            .min(by: { $0.outputChannels < $1.outputChannels }) {
+            return (big, (slot - 1) * stride)
         }
-        deviceName = device.name
-        let feed = DAWAudioPlayer()
-        feed.initialLatency = 0.06
-        do {
-            try feed.start()
-            try feed.setOutputDevice(device.id)
-        } catch {
-            return nil
-        }
-        logicFeed = feed
-
-        let mon = DAWAudioPlayer()
-        mon.initialLatency = 0.08
-        try? mon.start()
-        monitor = mon
+        if slot == 1, channels <= 2, let two = outs.first(where: { $0.outputChannels >= 2 }) { return (two, 0) }
+        return nil
     }
 
     static var virtualDeviceInstalled: Bool {
         AudioDevices.outputs.contains { $0.name.localizedCaseInsensitiveContains("BlackHole") }
     }
 
+    init?(slot: Int, channels requested: Int) {
+        let channels = max(1, min(requested, 4))
+        guard let (device, first) = Self.pickDevice(channels: channels, slot: slot) else { return nil }
+        deviceName = device.name
+        firstChannel = first
+        self.channels = channels
+
+        logicFeed = DAWAudioPlayer(channels: channels, direct: true)
+        logicFeed.initialLatency = 0.06
+        var map = [Int](repeating: -1, count: device.outputChannels)
+        for c in 0..<channels where first + c < map.count { map[first + c] = c }
+        do {
+            try logicFeed.start()
+            try logicFeed.setOutputDevice(device.id, channelMap: map)
+        } catch {
+            return nil
+        }
+        monitor = DAWAudioPlayer(channels: 2)
+        monitor.initialLatency = 0.08
+        try? monitor.start()
+    }
+
     /// WebRTC thread.
     func receive(_ data: Data) {
         if firstPacketAt == nil { firstPacketAt = HostClock.now }
-        logicFeed?.receive(data)
-        monitor?.receive(data)
+        logicFeed.receive(data)
+        monitor.receive(data)
     }
 
-    var monitorVolume: Float {
-        get { monitor?.volume ?? 0 }
-        set { monitor?.volume = newValue }
+    var inputLabel: String {
+        channels == 1 ? "input \(firstChannel + 1)" : "inputs \(firstChannel + 1)–\(firstChannel + channels)"
     }
-
-    var isReceiving: Bool { firstPacketAt != nil }
 
     /// After ~3 s of audio, freeze the Logic feed's delay at the measured value
-    /// plus headroom, rounded up to 10 ms so it's easy to type into Logic.
-    /// Returns true when it just locked.
-    func lockIfReady() -> Bool {
+    /// plus headroom (never below `minDelay`), rounded up to 10 ms.
+    func lockIfReady(minDelay: Double?) -> Double? {
         guard lockedDelay == nil, let first = firstPacketAt, HostClock.now - first > 3,
-              let feed = logicFeed, let current = feed.currentDelay else { return false }
-        let target = (ceil((current + 0.04) / 0.01)) * 0.01
-        feed.setFixedDelay(target)
+              let current = logicFeed.currentDelay else { return nil }
+        let target = max(DelayLock.round(current + 0.04), minDelay ?? 0)
+        logicFeed.setFixedDelay(target)
         lockedDelay = target
-        return true
+        return target
     }
 
-    /// Re-measure (e.g. after the network got worse and audio started dropping).
     func relock() {
-        logicFeed?.setFixedDelay(nil)
+        logicFeed.setFixedDelay(nil)
         lockedDelay = nil
         firstPacketAt = HostClock.now
     }
 
-    var droppedPackets: Int { logicFeed?.stats.latePackets ?? 0 }
+    var droppedPackets: Int { logicFeed.stats.latePackets }
 
     func stop() {
-        logicFeed?.stop()
-        monitor?.stop()
+        logicFeed.stop()
+        monitor.stop()
     }
 }

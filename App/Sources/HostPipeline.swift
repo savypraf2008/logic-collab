@@ -5,7 +5,7 @@ import DAWAudio
 import HostCapture
 import Transport
 
-/// Host: ScreenCaptureKit -> (screen video track, DAW audio packets) -> peer.
+/// Host: ScreenCaptureKit -> (screen video track, DAW audio packets) -> all guests.
 /// Runs on capture queues, off the main thread.
 final class HostPipeline: ScreenAudioCaptureDelegate, @unchecked Sendable {
     let capture = ScreenAudioCapture()
@@ -13,10 +13,11 @@ final class HostPipeline: ScreenAudioCaptureDelegate, @unchecked Sendable {
     let videoSource: ScreenVideoSource
     var onStopped: ((Error?) -> Void)?
 
-    init(peer: PeerSession, format: AudioPacket.Format) {
+    /// `broadcast` gets every DAW audio packet (sent to all connected guests).
+    init(format: AudioPacket.Format, broadcast: @escaping (Data) -> Void) {
         videoSource = ScreenVideoSource(factory: PeerSession.factory)
         audioSender.format = format
-        audioSender.send = { [weak peer] data in peer?.sendDAWAudio(data) }
+        audioSender.send = broadcast
         capture.delegate = self
     }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Streams 24-bit PCM to a Broadcast WAV (BWF) file.
+/// Streams 24-bit PCM or 32-bit float to a Broadcast WAV (BWF) file.
 ///
 /// The `bext` chunk's TimeReference tells Logic where the file belongs on the
 /// timeline: select the region, then Edit ▸ Move ▸ To Recorded Position.
@@ -10,6 +10,7 @@ public final class WAVWriter {
     public let url: URL
     public let sampleRate: Double
     public let channels: Int
+    public let isFloat: Bool
     public private(set) var framesWritten: Int64 = 0
 
     private let handle: FileHandle
@@ -17,10 +18,13 @@ public final class WAVWriter {
     private var riffSizeOffset: UInt64 = 4
     private var timeReferenceOffset: UInt64 = 0
 
-    public init(url: URL, sampleRate: Double, channels: Int, timeReference: UInt64 = 0, description: String = "") throws {
+    public init(url: URL, sampleRate: Double, channels: Int, float32: Bool = false,
+                timeReference: UInt64 = 0, description: String = "") throws {
         self.url = url
         self.sampleRate = sampleRate
         self.channels = channels
+        self.isFloat = float32
+        let bytes = float32 ? 4 : 3
         FileManager.default.createFile(atPath: url.path, contents: nil)
         handle = try FileHandle(forWritingTo: url)
 
@@ -43,11 +47,11 @@ public final class WAVWriter {
         h.appendLE(UInt16(1))                                       // Version
         h.append(Data(count: 64 + 190))                             // UMID + loudness/reserved
 
-        // fmt chunk: PCM 24-bit
+        // fmt chunk: PCM 24-bit (tag 1) or IEEE float 32-bit (tag 3)
         h.append(contentsOf: Array("fmt ".utf8)); h.appendLE(UInt32(16))
-        h.appendLE(UInt16(1)); h.appendLE(UInt16(channels))
-        h.appendLE(UInt32(sampleRate)); h.appendLE(UInt32(Int(sampleRate) * channels * 3))
-        h.appendLE(UInt16(channels * 3)); h.appendLE(UInt16(24))
+        h.appendLE(UInt16(float32 ? 3 : 1)); h.appendLE(UInt16(channels))
+        h.appendLE(UInt32(sampleRate)); h.appendLE(UInt32(Int(sampleRate) * channels * bytes))
+        h.appendLE(UInt16(channels * bytes)); h.appendLE(UInt16(bytes * 8))
 
         h.append(contentsOf: Array("data".utf8))
         dataChunkSizeOffset = UInt64(h.count)
@@ -57,6 +61,13 @@ public final class WAVWriter {
 
     /// `samples` are interleaved floats, `channels` per frame.
     public func write(interleaved samples: UnsafeBufferPointer<Float>) throws {
+        if isFloat {
+            var out = Data(capacity: samples.count * 4)
+            for s in samples { out.appendLE(s.bitPattern) }
+            try handle.write(contentsOf: out)
+            framesWritten += Int64(samples.count / channels)
+            return
+        }
         var out = Data(capacity: samples.count * 3)
         for s in samples {
             let v = Int32(min(max(s, -1), 1) * 8_388_607)
@@ -86,7 +97,7 @@ public final class WAVWriter {
     }
 
     public func finish() throws {
-        let dataBytes = UInt32(clamping: framesWritten * Int64(channels) * 3)
+        let dataBytes = UInt32(clamping: framesWritten * Int64(channels) * (isFloat ? 4 : 3))
         try handle.seek(toOffset: dataChunkSizeOffset)
         var d = Data(); d.appendLE(dataBytes)
         try handle.write(contentsOf: d)

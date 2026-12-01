@@ -9,7 +9,8 @@ import XCTest
 /// data channels + video. This is the same path two Macs on the internet use,
 /// minus NAT traversal.
 final class LoopbackTests: XCTestCase {
-    final class Recorder: PeerSessionDelegate {
+    class Recorder: PeerSessionDelegate {
+        var onVoiceForward: ((Data) -> Void)?
         var states: [PeerSession.State] = []
         var control: [ControlMessage] = []
         var audio: [Data] = []
@@ -26,6 +27,7 @@ final class LoopbackTests: XCTestCase {
         func peerSession(_ s: PeerSession, didUpdateRTT ms: Double) {}
         var guestAudio: [Data] = []
         func peerSession(_ s: PeerSession, didReceiveGuestAudio d: Data) { lock.withLock { guestAudio.append(d) } }
+        func peerSession(_ s: PeerSession, didReceiveVoice d: Data) { onVoiceForward?(d) }
     }
 
     func waitUntil(_ timeout: Double = 15, _ condition: @escaping () -> Bool) async throws {
@@ -147,5 +149,97 @@ extension LoopbackTests {
         print("candidates:\n" + cands.joined(separator: "\n"))
         XCTAssertFalse(cands.isEmpty)
         host.close()
+    }
+}
+
+/// Opt-in (LC_NETWORK=1): two parties rendezvous in a room over the real relay.
+final class RoomTests: XCTestCase {
+    func testRoomRendezvousOverRelay() async throws {
+        guard ProcessInfo.processInfo.environment["LC_NETWORK"] != nil else { throw XCTSkip("set LC_NETWORK=1") }
+        let link = RoomLink(name: "lc-test-\(UUID().uuidString.prefix(6))", key: RoomLink.newKey())
+        let host = RoomSignaling(link: link), guest = RoomSignaling(link: link)
+        var hostGot: [RoomSignaling.Message] = [], guestGot: [RoomSignaling.Message] = []
+        let lock = NSLock()
+        host.onMessage = { m in lock.withLock { hostGot.append(m) } }
+        guest.onMessage = { m in lock.withLock { guestGot.append(m) } }
+        host.start(); guest.start()
+        defer { host.stop(); guest.stop() }
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        let bigCode = String(repeating: "LCI1-abcdefghij", count: 130)  // ~2 KB like a real invite
+        try await guest.publish(.hello(from: "g1", name: "Guest"))
+        try await host.publish(.invite(to: "g1", code: bigCode))
+        let deadline = Date().addingTimeInterval(15)
+        while Date() < deadline {
+            let done = lock.withLock { hostGot.contains(.hello(from: "g1", name: "Guest")) && guestGot.contains(.invite(to: "g1", code: bigCode)) }
+            if done { return }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        XCTFail("rendezvous failed: host saw \(hostGot.count), guest saw \(guestGot.count)")
+    }
+
+    func testRoomLinkParsing() {
+        let l = RoomLink(name: "Praful Studio!", key: "abcDEF234567")
+        XCTAssertEqual(l.name, "praful-studio")
+        XCTAssertEqual(RoomLink.parse(l.appURL.absoluteString), l)
+        XCTAssertEqual(RoomLink.parse("https://x.github.io/logic-collab/room.html#praful-studio?k=abcDEF234567"), l)
+        XCTAssertNil(RoomLink.parse("hello"))
+    }
+}
+
+extension LoopbackTests {
+    /// Star topology: one host, two guests, one shared screen track; DAW audio
+    /// broadcast to both; guest A's voice relayed by the host to guest B.
+    func testHostWithTwoGuests() async throws {
+        let options = RTCPeerConnectionFactoryOptions()
+        options.ignoreLoopbackNetworkAdapter = false
+        options.ignoreEthernetNetworkAdapter = true
+        options.ignoreWiFiNetworkAdapter = true
+        options.ignoreVPNNetworkAdapter = true
+        options.ignoreCellularNetworkAdapter = true
+        PeerSession.factory.setOptions(options)
+
+        let screen = ScreenVideoSource(factory: PeerSession.factory)
+        var hosts: [PeerSession] = [], guests: [PeerSession] = []
+        var hostEv: [Recorder] = [], guestEv: [Recorder] = []
+        for i in 0..<2 {
+            let h = PeerSession(role: .host, iceServers: []), g = PeerSession(role: .guest, iceServers: [])
+            let he = Recorder(), ge = Recorder()
+            h.delegate = he; g.delegate = ge
+            h.addScreenTrack(screen.track)
+            g.addVideoReceiver()
+            let invite = try await h.createInvite(name: "Host")
+            let (resp, _) = try await g.acceptInvite(invite, name: "Guest\(i)")
+            _ = try await h.acceptResponse(resp)
+            hosts.append(h); guests.append(g); hostEv.append(he); guestEv.append(ge)
+        }
+        try await waitUntil { hostEv.allSatisfy { $0.states.contains(.connected) } && guestEv.allSatisfy { $0.states.contains(.connected) } }
+        try await waitUntil { guestEv.allSatisfy { $0.control.contains { if case .hello = $0 { true } else { false } } } }
+
+        // Broadcast 100 DAW packets to both guests
+        for i in 0..<100 {
+            let d = AudioPacket(sequence: UInt32(i), hostSampleTime: Int64(i) * 160, sampleRate: 48000, channels: 2,
+                                format: .pcm24, samples: [Float](repeating: 0.1, count: 320)).encoded()
+            hosts.forEach { $0.sendDAWAudio(d) }
+            try await Task.sleep(nanoseconds: 3_000_000)
+        }
+        try await waitUntil(5) { guestEv.allSatisfy { g in g.lock.withLock { g.audio.count } >= 95 } }
+
+        // Voice relay: guest 0 -> host -> guest 1 (tagged with slot byte)
+        var voices: [Data] = []
+        let vlock = NSLock()
+        let relayHost = hosts[1]
+        hostEv[0].onVoiceForward = { data in var t = Data([1]); t.append(data); relayHost.sendVoice(t) }
+        guestEv[1].onVoiceForward = { data in vlock.withLock { voices.append(data) } }
+        for i in 0..<20 {
+            guests[0].sendVoice(AudioPacket(sequence: UInt32(i), hostSampleTime: Int64(i) * 480, sampleRate: 48000, channels: 1,
+                                            format: .pcm16, samples: [Float](repeating: 0.2, count: 480)).encoded())
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        try await waitUntil(5) { vlock.withLock { voices.count } >= 18 }
+        let first = try XCTUnwrap(vlock.withLock { voices.first })
+        XCTAssertEqual(first.first, 1, "tagged with speaker slot")
+        XCTAssertNotNil(AudioPacket.decode(first.dropFirst()))
+        print("2 guests: DAW \(guestEv.map { $0.audio.count }) packets, relayed voice \(voices.count) packets")
+        (hosts + guests).forEach { $0.close() }
     }
 }

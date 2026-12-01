@@ -33,6 +33,9 @@ public enum DataChannelLabel: String, Sendable {
     case dawAudio = "daw-audio"
     /// Reliable + ordered: take file transfer.
     case files
+    /// Unreliable: talkback voices relayed between guests (host forwards them,
+    /// first byte = source participant slot).
+    case voice
     /// Unreliable + unordered: the guest's live instrument/mic (`AudioPacket`),
     /// stamped with the HOST time of the DAW audio the guest was hearing.
     case guestAudio = "guest-audio"
@@ -62,6 +65,21 @@ public enum ControlMessage: Codable, Sendable, Equatable {
 
     /// Guest -> host: live input streaming on/off.
     case liveInput(enabled: Bool, channels: Int)
+    /// Host -> guest: where their live input lands in the host's DAW.
+    case liveRouting(device: String, firstInput: Int, channels: Int, delayMs: Int?)
+
+    /// Guest -> host: MIDI from the guest's controller. `hostTime` = the host-clock
+    /// time of the DAW audio the guest heard when they played it.
+    case midi(bytes: [UInt8], hostTime: Double?)
+
+    /// Drag-and-drop stems / project files (either direction).
+    case fileOffer(FileOffer)
+    case fileReceived(id: String)
+
+    /// Host -> guests: who's in the session (slot 0 = host).
+    case roster([RosterEntry])
+    /// Host -> guest: start/stop sending your voice for relay to other guests.
+    case voiceRelay(enabled: Bool)
 
     case ping(id: UInt32, sentAt: Double)
     case pong(id: UInt32, sentAt: Double)
@@ -91,6 +109,26 @@ public struct TakeMetadata: Codable, Sendable, Equatable {
         self.hostTimeAtFirstSample = hostTimeAtFirstSample
         self.guestName = guestName
     }
+}
+
+public struct FileOffer: Codable, Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var byteCount: Int
+    /// Folders (e.g. a .logicx project) travel as zip and are unpacked on arrival.
+    public var isZippedFolder: Bool
+    public var from: String
+
+    public init(id: String, name: String, byteCount: Int, isZippedFolder: Bool, from: String) {
+        self.id = id; self.name = name; self.byteCount = byteCount
+        self.isZippedFolder = isZippedFolder; self.from = from
+    }
+}
+
+public struct RosterEntry: Codable, Sendable, Equatable {
+    public var slot: Int
+    public var name: String
+    public init(slot: Int, name: String) { self.slot = slot; self.name = name }
 }
 
 public enum RevokeReason: String, Codable, Sendable {

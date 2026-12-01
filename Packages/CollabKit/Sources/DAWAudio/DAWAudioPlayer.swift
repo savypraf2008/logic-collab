@@ -12,7 +12,7 @@ import os
 /// timeline — which is what makes take alignment possible.
 public final class DAWAudioPlayer: @unchecked Sendable {
     public let sampleRate: Double = 48_000
-    public let channels = 2
+    public let channels: Int
 
     /// 0...1 gain applied to the DAW stream only (talkback has its own).
     public var volume: Float {
@@ -52,19 +52,30 @@ public final class DAWAudioPlayer: @unchecked Sendable {
     private var outputLatency: Double = 0
     private var fixed = false
 
-    public init() {
-        ring = .allocate(capacity: ringFrames * channels)
-        ring.initialize(repeating: 0, count: ringFrames * channels)
+    /// - Parameters:
+    ///   - channels: stream channel count to play (mono packets are copied to all).
+    ///   - direct: bypass the mixer and feed the output device's channels discretely
+    ///     (needed to target specific inputs of a virtual device via `setOutputDevice(_:channelMap:)`).
+    public init(channels: Int = 2, direct: Bool = false) {
+        self.channels = max(1, min(channels, 32))
+        ring = .allocate(capacity: ringFrames * self.channels)
+        ring.initialize(repeating: 0, count: ringFrames * self.channels)
         stamps = .allocate(capacity: ringFrames)
         stamps.initialize(repeating: .min, count: ringFrames)
 
-        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: AVAudioChannelCount(channels))!
+        let format: AVAudioFormat
+        if self.channels <= 2 {
+            format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: AVAudioChannelCount(self.channels))!
+        } else {
+            let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(self.channels))!
+            format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channelLayout: layout)
+        }
         sourceNode = AVAudioSourceNode(format: format) { [unowned self] _, timestamp, frameCount, abl in
             self.render(timestamp: timestamp, frames: Int(frameCount), abl: abl)
             return noErr
         }
         engine.attach(sourceNode)
-        engine.connect(sourceNode, to: engine.mainMixerNode, format: format)
+        engine.connect(sourceNode, to: direct ? engine.outputNode : engine.mainMixerNode, format: format)
     }
 
     deinit {
@@ -86,9 +97,16 @@ public final class DAWAudioPlayer: @unchecked Sendable {
     public func stop() { engine.stop() }
 
     /// Change the output device (Core Audio device ID). Restarts the engine.
-    public func setOutputDevice(_ id: AudioDeviceID) throws {
+    ///
+    /// `channelMap[i]` = which stream channel feeds the device's output channel i
+    /// (-1 = silent). E.g. on a 16-ch BlackHole, `[-1,-1,0,1,-1,…]` puts a stereo
+    /// stream on channels 3-4, which Logic sees as inputs 3-4.
+    public func setOutputDevice(_ id: AudioDeviceID, channelMap: [Int]? = nil) throws {
         engine.stop()
         try engine.outputNode.auAudioUnit.setDeviceID(id)
+        if let channelMap {
+            engine.outputNode.auAudioUnit.channelMap = channelMap.map { NSNumber(value: $0) }
+        }
         try start()
     }
 
@@ -126,14 +144,14 @@ public final class DAWAudioPlayer: @unchecked Sendable {
         lock.withLock {
             let frames = p.frameCount
             // Resample-free path assumes 48 kHz; Logic at 44.1 still captures at 48 via SCK.
+            let pc = p.channels, ch = channels
             for f in 0..<frames {
                 let abs = p.hostSampleTime + Int64(f)
                 let slot = Int(abs.mod(Int64(ringFrames)))
                 stamps[slot] = abs
-                let l = p.samples[f * p.channels]
-                let r = p.channels > 1 ? p.samples[f * p.channels + 1] : l
-                ring[slot * 2] = l
-                ring[slot * 2 + 1] = r
+                for c in 0..<ch {
+                    ring[slot * ch + c] = pc == 1 ? p.samples[f] : (c < pc ? p.samples[f * pc + c] : 0)
+                }
             }
             let end = p.hostSampleTime + Int64(frames)
             newest = max(newest, end)
@@ -172,15 +190,15 @@ public final class DAWAudioPlayer: @unchecked Sendable {
 
     private func render(timestamp: UnsafePointer<AudioTimeStamp>, frames: Int, abl: UnsafeMutablePointer<AudioBufferList>) {
         let buffers = UnsafeMutableAudioBufferListPointer(abl)
-        guard buffers.count >= 2,
-              let outL = buffers[0].mData?.assumingMemoryBound(to: Float.self),
-              let outR = buffers[1].mData?.assumingMemoryBound(to: Float.self) else { return }
+        let outs: [UnsafeMutablePointer<Float>] = buffers.compactMap { $0.mData?.assumingMemoryBound(to: Float.self) }
+        guard !outs.isEmpty else { return }
+        let ch = min(channels, outs.count)
 
         lock.lock()
         defer { lock.unlock() }
 
         guard var off = offset else {
-            for i in 0..<frames { outL[i] = 0; outR[i] = 0 }
+            for o in outs { for i in 0..<frames { o[i] = 0 } }
             return
         }
         if fixed {
@@ -206,13 +224,16 @@ public final class DAWAudioPlayer: @unchecked Sendable {
             let abs = start + Int64(i)
             let slot = Int(abs.mod(Int64(ringFrames)))
             if stamps[slot] == abs {
-                let l = ring[slot * 2] * gain, r = ring[slot * 2 + 1] * gain
-                outL[i] = l; outR[i] = r
-                pl = max(pl, Swift.abs(l)); pr = max(pr, Swift.abs(r))
+                for c in 0..<ch {
+                    let v = ring[slot * channels + c] * gain
+                    outs[c][i] = v
+                    if c == 0 { pl = max(pl, Swift.abs(v)) } else if c == 1 { pr = max(pr, Swift.abs(v)) }
+                }
             } else {
-                outL[i] = 0; outR[i] = 0
+                for c in 0..<ch { outs[c][i] = 0 }
             }
         }
+        if ch == 1 { pr = pl }
         _stats.peakL = pl
         _stats.peakR = pr
         _stats.bufferMs = Double(newest - start) / sampleRate * 1000

@@ -22,6 +22,27 @@ final class AppSettings: ObservableObject {
     /// Turn OFF when testing two instances on one Mac (it's the same mouse).
     @AppStorage("hostOverride") var hostOverride: Bool = true
 
+    /// Guest takes as 32-bit float WAV (default 24-bit).
+    @AppStorage("takeFloat32") var takeFloat32: Bool = false
+
+    /// Rooms I host: name -> secret key (so the link stays the same forever).
+    @AppStorage("roomKeys") var roomKeysJSON: String = "{}"
+    @AppStorage("lastRoomName") var lastRoomName: String = ""
+
+    func roomLink(named name: String) -> RoomLink {
+        var keys = (try? JSONDecoder().decode([String: String].self, from: Data(roomKeysJSON.utf8))) ?? [:]
+        let clean = RoomLink.sanitize(name)
+        if keys[clean] == nil {
+            keys[clean] = RoomLink.newKey()
+            roomKeysJSON = String(data: (try? JSONEncoder().encode(keys)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+        }
+        lastRoomName = clean
+        return RoomLink(name: clean, key: keys[clean]!)
+    }
+
+    /// Public page that turns a room link into "open the app" (GitHub Pages).
+    static let roomWebBase = "https://savypraf2008.github.io/logic-collab/room.html"
+
     /// Fine-tunes where takes land in Logic (ms, + moves later).
     @AppStorage("syncOffsetMs") var syncOffsetMs: Double = 0
 

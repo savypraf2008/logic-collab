@@ -10,7 +10,7 @@ import Foundation
 ///  16  u32  sampleRate
 ///  20  u16  frameCount
 ///  22  u8   channels
-///  23  u8   format (1 = PCM16, 2 = PCM24)
+///  23  u8   format (1 = PCM16, 2 = PCM24, 3 = Float32)
 ///  24  ...  interleaved PCM payload
 ///
 /// PCM is lossless relative to the 24-bit audio Logic outputs. 48 kHz stereo:
@@ -19,8 +19,12 @@ public struct AudioPacket: Equatable, Sendable {
     public enum Format: UInt8, Sendable, Codable, CaseIterable {
         case pcm16 = 1
         case pcm24 = 2
+        /// 32-bit float: bit-exact copy of what Logic's mixer outputs (incl. > 0 dBFS).
+        case float32 = 3
 
-        public var bytesPerSample: Int { self == .pcm16 ? 2 : 3 }
+        public var bytesPerSample: Int {
+            switch self { case .pcm16: 2; case .pcm24: 3; case .float32: 4 }
+        }
     }
 
     public static let magic: UInt32 = 0x5041_434C  // "LCAP" little-endian
@@ -67,6 +71,8 @@ public struct AudioPacket: Equatable, Sendable {
                 data.append(UInt8(truncatingIfNeeded: v >> 8))
                 data.append(UInt8(truncatingIfNeeded: v >> 16))
             }
+        case .float32:
+            for s in samples { data.appendLE(s.bitPattern) }
         }
         return data
     }
@@ -99,6 +105,11 @@ public struct AudioPacket: Equatable, Sendable {
                     if v & 0x80_0000 != 0 { v |= ~0xFF_FFFF }  // sign-extend
                     samples[i] = Float(v) / 8_388_607
                     o += 3
+                }
+            case .float32:
+                for i in 0..<count {
+                    samples[i] = Float(bitPattern: UInt32(littleEndian: raw.loadUnaligned(fromByteOffset: o, as: UInt32.self)))
+                    o += 4
                 }
             }
             return AudioPacket(sequence: seq, hostSampleTime: time, sampleRate: rate,

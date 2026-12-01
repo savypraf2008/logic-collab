@@ -8,7 +8,14 @@ struct LogicCollabApp: App {
         Window("Logic Collab", id: "main") {
             LobbyView()
                 .environmentObject(session)
+                .onOpenURL { url in
+                    // logiccollab://room/<name>?k=<key>
+                    if session.phase == .lobby || session.phase == .guestPastingInvite {
+                        session.joinRoom(url.absoluteString)
+                    }
+                }
         }
+        .handlesExternalEvents(matching: ["room"])
         .commands {
             CommandGroup(replacing: .help) {
                 Link("Placing takes in Logic (MTC setup)",
@@ -32,6 +39,12 @@ struct LogicCollabApp: App {
                 .environmentObject(session)
         }
         .defaultSize(width: 1280, height: 800)
+
+        Window("Mixer", id: "mixer") {
+            MixerView()
+                .environmentObject(session)
+        }
+        .defaultSize(width: 560, height: 380)
 
         Settings {
             SettingsView()
