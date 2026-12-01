@@ -10,7 +10,12 @@ import Foundation
 /// guests' live audio.
 public final class DeviceAudioCapture: @unchecked Sendable {
     public var onBuffer: ((AVAudioPCMBuffer, Double) -> Void)?
+    /// Peak of the latest buffer (for "is Logic playing into it?" meters).
+    public private(set) var peak: Float = 0
+    public private(set) var lastSignalAt: Double = 0
     private let engine = AVAudioEngine()
+    private var keepAlive: EngineKeepAlive?
+    private var running = false
     private var converter: AVAudioConverter?
     public private(set) var deviceName = ""
 
@@ -23,6 +28,7 @@ public final class DeviceAudioCapture: @unchecked Sendable {
         }
         try engine.inputNode.auAudioUnit.setDeviceID(device.id)
         deviceName = device.name
+        let id = device.id
         let input = engine.inputNode
         let inFormat = input.inputFormat(forBus: 0)
         let stereo = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false)!
@@ -33,6 +39,14 @@ public final class DeviceAudioCapture: @unchecked Sendable {
         input.installTap(onBus: 0, bufferSize: 480, format: inFormat) { [weak self] buffer, when in
             guard let self else { return }
             let t = (when.isHostTimeValid ? HostClock.seconds(fromMachTime: when.hostTime) : HostClock.now) - latency
+            if let d = buffer.floatChannelData {
+                var p: Float = 0
+                for c in 0..<Int(buffer.format.channelCount) {
+                    for f in 0..<Int(buffer.frameLength) { p = max(p, abs(d[c][f])) }
+                }
+                self.peak = p
+                if p > 0.0005 { self.lastSignalAt = HostClock.now }
+            }
             if let converter = self.converter {
                 guard let out = AVAudioPCMBuffer(pcmFormat: stereo,
                                                  frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * 48_000 / inFormat.sampleRate) + 64)
@@ -48,9 +62,13 @@ public final class DeviceAudioCapture: @unchecked Sendable {
             }
         }
         try engine.start()
+        running = true
+        keepAlive = EngineKeepAlive(engine, restore: { [weak self] in try? self?.engine.inputNode.auAudioUnit.setDeviceID(id) },
+                                    shouldRun: { [weak self] in self?.running ?? false })
     }
 
     public func stop() {
+        running = false
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
     }

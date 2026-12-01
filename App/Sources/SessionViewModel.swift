@@ -123,6 +123,10 @@ final class SessionViewModel: ObservableObject {
     @Published var studioSync = false { didSet { if studioSync != oldValue { applyStudioSync() } } }
     @Published var syncDelayMs: Int?
     @Published var hostSyncInfo: String?          // guest side
+    @Published var showSyncSetup = false
+    @Published var routingReady = false
+    @Published var routingMeter: Float = 0
+    @Published var syncFlash: Date?               // drives the on/off HUD
 
     // Guest viewer
     @Published var remoteVideoTrack: RTCVideoTrack?
@@ -161,6 +165,7 @@ final class SessionViewModel: ObservableObject {
     private var deviceCapture: DeviceAudioCapture?
     private var dawMonitor: DAWAudioPlayer?        // read on the capture thread via broadcastLock
     private var monitorDelay: Double?
+    private var syncHotKey: GlobalHotKey?
 
     init() {
         overrideMonitor.onHostActivity = { [weak self] in
@@ -200,6 +205,8 @@ final class SessionViewModel: ObservableObject {
         host = pipeline
         mtc.start()
         startMeters()
+        if settings.routeLogicThroughApp { startRouting() }
+        syncHotKey = GlobalHotKey.studioSync { [weak self] in self?.toggleStudioSync() }
         return true
     }
 
@@ -434,6 +441,8 @@ final class SessionViewModel: ObservableObject {
         remoteCameras = [:]
         remoteCameraOn = [:]
         if studioSync { studioSync = false }
+        stopRouting()
+        syncHotKey = nil
         hostSyncInfo = nil
         if sendLiveInput { sendLiveInput = false }
         if sendMIDI { sendMIDI = false }
@@ -513,6 +522,7 @@ final class SessionViewModel: ObservableObject {
             if let host { dawPeak = host.audioSender.peak }
             mtcActive = mtc.isReceiving
             if studioSync { updateMonitorDelay() }
+            if routingActive { routingMeter = routingSignal }
             if let m = dawMonitor { setPeak("daw-sync", max(m.stats.peakL, m.stats.peakR)) }
             for l in links {
                 guard let live = l.live else { continue }
@@ -558,7 +568,7 @@ final class SessionViewModel: ObservableObject {
             }
             keep("self", "Me (instant)", 0.8)
         } else {
-            if studioSync { keep("daw-sync", "Logic (in sync with guests)", 0.9) }
+            if routingActive { keep("daw-sync", studioSync ? "Logic (in sync with guests)" : "Logic", 0.9) }
             for l in links {
                 let n = l.name.nilIfEmpty ?? "Guest \(l.slot)"
                 keep("voice-\(l.id)", "\(n)'s voice", 0.9)
@@ -675,56 +685,94 @@ final class SessionViewModel: ObservableObject {
 
     // MARK: - Studio sync
 
-    /// Host: hear Logic and every guest's live playing lined up.
-    ///
-    /// Logic's output goes into BlackHole 2ch (so the host doesn't hear it
-    /// directly). We stream it to guests from there, and play it back to the
-    /// host delayed by the same amount as the guests' live audio. Both carry
-    /// host-clock timestamps, so beat and performance come out together.
+    /// Near-live monitoring delay when studio sync is off (adapts upward if needed).
+    static let liveMonitorDelay = 0.03
+
+    /// Is Logic's output coming through the app (Logic ▸ Output Device = BlackHole 2ch)?
+    var routingActive: Bool { deviceCapture != nil }
+
+    /// One-time setup: Logic plays into BlackHole 2ch; the app streams it to guests
+    /// and plays it in your headphones, near-live (sync off) or delayed to match the
+    /// guests (sync on). After this, studio sync is an instant switch.
+    func enableRouting() {
+        settings.routeLogicThroughApp = true
+        startRouting()
+        showSyncSetup = false
+    }
+
+    func disableRouting() {
+        if studioSync { studioSync = false }
+        settings.routeLogicThroughApp = false
+        stopRouting()
+    }
+
+    private func startRouting() {
+        guard role == .host, let host, deviceCapture == nil else { return }
+        guard AudioDevices.inputs.contains(where: { $0.name.contains("BlackHole 2ch") }) else {
+            errorMessage = "Routing needs BlackHole 2ch (free): brew install --cask blackhole-2ch"
+            return
+        }
+        let cap = DeviceAudioCapture()
+        cap.onBuffer = { [weak host] buf, t in host?.audioSender.push(buf, hostTime: t) }
+        do { try cap.start(deviceNameContains: "BlackHole 2ch") } catch {
+            errorMessage = "Couldn't read BlackHole 2ch: \(error.localizedDescription)"
+            return
+        }
+        host.useSCKAudio = false
+        host.audioSender.reset()
+        deviceCapture = cap
+        let monitor = DAWAudioPlayer()
+        monitor.initialLatency = Self.liveMonitorDelay
+        try? monitor.start()
+        monitor.volume = mixerGain("daw-sync")
+        broadcastLock.withLock { dawMonitor = monitor }
+        routingReady = true
+        // Guests live on BlackHole 2ch must move to 16ch (2ch now carries Logic).
+        for l in links where l.live?.deviceName.contains("2ch") == true { startLive(for: l, channels: l.live?.channels ?? 2) }
+        rebuildMixer()
+    }
+
+    private func stopRouting() {
+        deviceCapture?.stop()
+        deviceCapture = nil
+        host?.useSCKAudio = true
+        host?.audioSender.reset()
+        let m = broadcastLock.withLock { () -> DAWAudioPlayer? in let m = dawMonitor; dawMonitor = nil; return m }
+        m?.stop()
+        routingReady = false
+        rebuildMixer()
+    }
+
+    /// The switch. Instant once routing is set up; otherwise opens the setup sheet.
+    func toggleStudioSync() {
+        guard role == .host, phase == .hosting else { return }
+        if !routingActive {
+            showSyncSetup = true
+            return
+        }
+        studioSync.toggle()
+    }
+
     private func applyStudioSync() {
-        guard role == .host, let host else { if studioSync { studioSync = false }; return }
+        guard role == .host else { return }
+        if studioSync && !routingActive {
+            studioSync = false
+            showSyncSetup = true
+            return
+        }
         if studioSync {
-            let inputs = AudioDevices.inputs
-            guard inputs.contains(where: { $0.name.contains("BlackHole 2ch") }) else {
-                errorMessage = "Studio sync needs BlackHole 2ch (free): brew install --cask blackhole-2ch"
-                studioSync = false
-                return
-            }
-            guard AudioDevices.outputs.contains(where: { $0.name.localizedCaseInsensitiveContains("BlackHole") && $0.outputChannels > 2 }) else {
-                errorMessage = "Studio sync also needs BlackHole 16ch for guests' inputs: brew install --cask blackhole-16ch"
-                studioSync = false
-                return
-            }
-            let cap = DeviceAudioCapture()
-            cap.onBuffer = { [weak host] buf, t in host?.audioSender.push(buf, hostTime: t) }
-            do { try cap.start(deviceNameContains: "BlackHole 2ch") } catch {
-                errorMessage = "Couldn't read BlackHole 2ch: \(error.localizedDescription)"
-                studioSync = false
-                return
-            }
-            host.useSCKAudio = false
-            host.audioSender.reset()
-            deviceCapture = cap
-            let monitor = DAWAudioPlayer()
-            try? monitor.start()
-            broadcastLock.withLock { dawMonitor = monitor }
             monitorDelay = nil
-            // Guests already live on BlackHole 2ch must move to 16ch.
-            for l in links where l.live?.deviceName.contains("2ch") == true { startLive(for: l, channels: l.live?.channels ?? 2) }
-            rebuildMixer()
             updateMonitorDelay()
         } else {
-            deviceCapture?.stop()
-            deviceCapture = nil
-            host.useSCKAudio = true
-            host.audioSender.reset()
-            let m = broadcastLock.withLock { () -> DAWAudioPlayer? in let m = dawMonitor; dawMonitor = nil; return m }
-            m?.stop()
-            for l in links { l.live?.monitor.setFixedDelay(nil) }
+            // Back to near-live in one jump.
+            dawMonitor?.setDelay(Self.liveMonitorDelay, fixed: false)
+            for l in links { l.live?.monitor.setDelay(0.08, fixed: false) }
             monitorDelay = nil
             syncDelayMs = nil
-            rebuildMixer()
         }
+        syncFlash = Date()
+        // Audible confirmation: the host is usually looking at Logic, not at us.
+        NSSound(named: studioSync ? "Tink" : "Pop")?.play()
         for l in connectedGuests { l.peer.sendControl(.syncMonitor(enabled: studioSync, delayMs: syncDelayMs)) }
     }
 
@@ -738,6 +786,13 @@ final class SessionViewModel: ObservableObject {
         for l in links { l.live?.monitor.setFixedDelay(target) }
         syncDelayMs = Int((target * 1000).rounded())
         for l in connectedGuests { l.peer.sendControl(.syncMonitor(enabled: true, delayMs: syncDelayMs)) }
+    }
+
+    /// Setup sheet meter: is Logic playing into BlackHole 2ch right now?
+    var routingSignal: Float { deviceCapture?.peak ?? 0 }
+    var routingHasSignalRecently: Bool {
+        guard let c = deviceCapture else { return false }
+        return HostClock.now - c.lastSignalAt < 3
     }
 
     // MARK: - Live input (guest -> host's DAW)
@@ -761,7 +816,7 @@ final class SessionViewModel: ObservableObject {
     private func startLive(for link: PeerLink, channels: Int) {
         link.live?.stop()
         virtualDeviceInstalled = LiveInputReceiver.virtualDeviceInstalled
-        guard let r = LiveInputReceiver(slot: link.slot, channels: channels, allowTwoChannel: !studioSync) else {
+        guard let r = LiveInputReceiver(slot: link.slot, channels: channels, allowTwoChannel: !routingActive) else {
             errorMessage = "\(link.name) is sending live audio, but no suitable BlackHole device was found. Install BlackHole 16ch (free): brew install --cask blackhole-16ch"
             return
         }

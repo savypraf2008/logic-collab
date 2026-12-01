@@ -36,22 +36,27 @@ Sound takes ~80–200 ms each way to India/Australia. The app hides that from th
 
 **Guest (the one performing):** keep **Hear myself instantly, in time with the music** on (default). The music arrives from the host; your own voice/instrument plays back on your Mac in a few ms, so music + you are in time with each other, and the host is told exactly which moment of the music you heard. If your interface has a direct-monitor knob, use that instead and switch this off. Never monitor yourself through the host: you'd hear yourself ~0.5 s late.
 
-**Host: Studio sync** (metronome button on the bar, or the panel in the main window). Normally you'd hear Logic live and the guest ~0.5 s late. With studio sync on:
-1. Logic plays into **BlackHole 2ch**, so you don't hear it directly.
-2. The app streams that to guests and plays it to *your* headphones delayed by exactly the slowest guest's lag.
-3. Each guest's live audio is played at that same delay.
+**Host: Studio sync.** Normally you'd hear Logic live and the guest ~0.5 s late. With studio sync on, the app delays *your* playback of Logic by exactly the slowest guest's lag and plays every guest at that same delay, so you hear the beat and their performance **together, like they're in the room**. (Measured on a Mac: guest note vs. DAW beat came out 0.00 ms apart.)
 
-Result: you hear the beat and their performance **together, like they're in the room**, about 0.3–0.6 s after Logic's playhead. (Measured on a Mac: guest note vs. DAW beat came out 0.00 ms apart.)
+**One-time setup (about a minute):** click **Set up** in the Studio sync panel (or press the SYNC button the first time) and follow the sheet:
+1. Logic ▸ Settings ▸ Audio ▸ Devices ▸ **Output Device: BlackHole 2ch**. Logic goes silent; Logic Collab plays it in your headphones from now on.
+2. **Input Device: BlackHole 16ch** (guests' live inputs), or an Aggregate Device with your interface + BlackHole 16ch.
+3. Click **Done** and press Play in Logic: the sheet's meter shows Logic arriving.
 
-Logic setup for studio sync: *Settings ▸ Audio ▸ Devices* → **Output Device: BlackHole 2ch**, **Input Device: BlackHole 16ch** (or an Aggregate Device with your interface + BlackHole 16ch). Your headphones stay as the Mac's normal output.
+**After that, switching is instant**, with no Logic settings to touch:
+- the **SYNC ON / SYNC OFF** pill on the floating control bar,
+- **Session ▸ Turn Studio Sync On/Off**, or
+- **⌃⌥⌘Y** from anywhere, including while you're working in Logic (you'll hear a soft click: *tink* = on, *pop* = off).
 
-Trade-off: while it's on, Logic's transport and any knob you turn are heard ~0.5 s late. Use it for tracking and listening with the guest; turn it off for detailed editing. Recordings aren't affected either way.
+Sync **off** plays Logic to you near-live (~30 ms through the app); sync **on** lines everything up (~0.3–0.6 s behind Logic's playhead). Measured switching on a Mac: 32 ms → 400 ms → 30 ms, with no restart.
+
+Trade-off while it's on: Logic's transport and knobs are heard late, so use it for tracking and listening with guests and switch it off for detailed editing. Recordings aren't affected either way. To undo the setup, open the sheet and click **Stop routing Logic through the app**, then set Logic's output back to your interface.
 
 | Who | Hears | Delay |
 |---|---|---|
 | Guest | Music + themselves | In time with each other (music ~100–250 ms behind the host's Logic, unnoticeable) |
 | Host, studio sync **on** | Music + guests | In time with each other, ~0.3–0.6 s behind Logic's playhead |
-| Host, studio sync off | Music live, guests late | Guests ~0.4–0.6 s behind the beat |
+| Host, studio sync off | Music near-live, guests late | Guests ~0.4–0.6 s behind the beat |
 | Everyone | Talking | Like a phone call |
 
 ## 3b. Recording guests live, straight into Logic (audio + MIDI)

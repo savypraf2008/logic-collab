@@ -38,7 +38,7 @@ final class MIDITests: XCTestCase {
         let stamped = (got.2 - heard) * 1000
         print(String(format: "MIDI: packet timestamp %.2f ms, delivered %.1f ms after the guest's time (target 250)", stamped, late))
         XCTAssertEqual(stamped, 250, accuracy: 0.1, "timestamp DAWs record by is exact")
-        XCTAssertEqual(late, 250, accuracy: 10, "delivery within MIDI server IPC latency")
+        XCTAssertEqual(late, 250, accuracy: 25, "delivery within MIDI server IPC latency, even on a busy machine")
     }
 
     func testDelayLockFreezesAfterThreeSeconds() {

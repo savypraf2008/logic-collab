@@ -33,6 +33,10 @@ public final class DAWAudioPlayer: @unchecked Sendable {
 
     private let engine = AVAudioEngine()
     private var sourceNode: AVAudioSourceNode!
+    private var keepAlive: EngineKeepAlive?
+    private var wantsRunning = false
+    private var deviceID: AudioDeviceID?
+    private var channelMap: [Int]?
     private let lock = OSAllocatedUnfairLock()
 
     // Ring buffer (guarded by lock)
@@ -76,6 +80,8 @@ public final class DAWAudioPlayer: @unchecked Sendable {
         }
         engine.attach(sourceNode)
         engine.connect(sourceNode, to: direct ? engine.outputNode : engine.mainMixerNode, format: format)
+        keepAlive = EngineKeepAlive(engine, restore: { [weak self] in self?.applyDevice() },
+                                    shouldRun: { [weak self] in self?.wantsRunning ?? false })
     }
 
     deinit {
@@ -85,6 +91,7 @@ public final class DAWAudioPlayer: @unchecked Sendable {
     }
 
     public func start() throws {
+        wantsRunning = true
         try engine.start()
         let out = engine.outputNode
         let lead = out.presentationLatency + Double(engine.outputNode.auAudioUnit.maximumFramesToRender) / sampleRate
@@ -94,7 +101,10 @@ public final class DAWAudioPlayer: @unchecked Sendable {
         }
     }
 
-    public func stop() { engine.stop() }
+    public func stop() {
+        wantsRunning = false
+        engine.stop()
+    }
 
     /// Change the output device (Core Audio device ID). Restarts the engine.
     ///
@@ -103,6 +113,8 @@ public final class DAWAudioPlayer: @unchecked Sendable {
     /// stream on channels 3-4, which Logic sees as inputs 3-4.
     public func setOutputDevice(_ id: AudioDeviceID, channelMap: [Int]? = nil) throws {
         engine.stop()
+        deviceID = id
+        self.channelMap = channelMap
         try engine.outputNode.auAudioUnit.setDeviceID(id)
         if let channelMap {
             engine.outputNode.auAudioUnit.channelMap = channelMap.map { NSNumber(value: $0) }
@@ -110,7 +122,18 @@ public final class DAWAudioPlayer: @unchecked Sendable {
         try start()
     }
 
+    private func applyDevice() {
+        guard let deviceID else { return }
+        try? engine.outputNode.auAudioUnit.setDeviceID(deviceID)
+        if let channelMap { engine.outputNode.auAudioUnit.channelMap = channelMap.map { NSNumber(value: $0) } }
+    }
+
     /// Current end-to-end delay (stream timestamp -> speaker/device), seconds.
+    /// Diagnostics: (device presentation latency, render lead) in seconds.
+    public var latencyInfo: (output: Double, lead: Double) {
+        lock.withLock { (outputLatency, Double(renderLeadFrames) / sampleRate) }
+    }
+
     public var currentDelay: Double? {
         lock.withLock { offset.map { Double($0) / sampleRate } }
     }
@@ -122,6 +145,17 @@ public final class DAWAudioPlayer: @unchecked Sendable {
         lock.withLock {
             if let seconds { offset = Int64((seconds * sampleRate).rounded()) }
             fixed = seconds != nil
+            pendingJump = 0
+            slewRemaining = 0
+        }
+    }
+
+    /// Jump to a new delay now. `fixed: false` keeps adapting from there (used
+    /// to drop from a long synced delay back to near-live in one step).
+    public func setDelay(_ seconds: Double, fixed: Bool) {
+        lock.withLock {
+            offset = Int64((seconds * sampleRate).rounded())
+            self.fixed = fixed
             pendingJump = 0
             slewRemaining = 0
         }

@@ -40,9 +40,7 @@ struct ControlBarView: View {
             iconButton("person.2.crop.square.stack", on: false, help: "Cameras") { openWindow(id: "cameras") }
             iconButton("slider.vertical.3", on: false, help: "Mixer") { openWindow(id: "mixer") }
             if session.role == .host {
-                iconButton("metronome.fill", on: session.studioSync, help: "Studio sync: hear guests and Logic together") {
-                    session.studioSync.toggle()
-                }
+                SyncPill()
             }
 
             iconButton("pin.fill", on: alwaysOnTop, help: "Always on top") { alwaysOnTop.toggle() }
@@ -140,6 +138,36 @@ struct FloatingWindowConfigurator: NSViewRepresentable {
             window.standardWindowButton(.closeButton)?.isHidden = false
             window.standardWindowButton(.miniaturizeButton)?.isHidden = true
             window.standardWindowButton(.zoomButton)?.isHidden = true
+        }
+    }
+}
+
+/// Big, obvious studio-sync switch for the floating bar.
+struct SyncPill: View {
+    @EnvironmentObject var session: SessionViewModel
+    @State private var flash = false
+
+    var body: some View {
+        Button { session.toggleStudioSync() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "metronome.fill")
+                Text(session.studioSync ? "SYNC ON" : "SYNC OFF").font(.caption.weight(.heavy))
+                if let ms = session.syncDelayMs, session.studioSync {
+                    Text("\(ms)ms").font(.caption2.monospacedDigit()).opacity(0.8)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 4)
+            .foregroundStyle(session.studioSync ? Color.white : Theme.textSecondary)
+            .background(Capsule().fill(session.studioSync ? Theme.purple : Theme.surfaceRaised))
+            .overlay(Capsule().strokeBorder(Theme.purpleBright.opacity(session.studioSync ? 0.9 : 0.3)))
+            .shadow(color: Theme.purple.opacity(session.studioSync ? 0.8 : 0), radius: flash ? 14 : 6)
+            .scaleEffect(flash ? 1.12 : 1)
+        }
+        .buttonStyle(.plain)
+        .help("Studio sync on/off (\(GlobalHotKey.studioSyncLabel), works from inside Logic)")
+        .onChange(of: session.syncFlash) { _, _ in
+            withAnimation(.spring(duration: 0.25)) { flash = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { withAnimation { flash = false } }
         }
     }
 }

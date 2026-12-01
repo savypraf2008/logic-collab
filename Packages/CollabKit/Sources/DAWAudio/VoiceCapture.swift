@@ -8,6 +8,8 @@ import Foundation
 public final class VoiceCapture: @unchecked Sendable {
     public let sender = DAWAudioSender()
     private let engine = AVAudioEngine()
+    private var keepAlive: EngineKeepAlive?
+    private var running = false
     private var converter: AVAudioConverter?
     private var openUntil: Double = 0
 
@@ -26,9 +28,12 @@ public final class VoiceCapture: @unchecked Sendable {
             self?.handle(buffer, when: when, mono: mono)
         }
         try engine.start()
+        running = true
+        keepAlive = EngineKeepAlive(engine, restore: {}, shouldRun: { [weak self] in self?.running ?? false })
     }
 
     public func stop() {
+        running = false
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
     }

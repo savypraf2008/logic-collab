@@ -38,6 +38,9 @@ public final class TakeRecorder: @unchecked Sendable {
 
     private let engine = AVAudioEngine()
     private let monitorMixer = AVAudioMixerNode()
+    private var keepAlive: EngineKeepAlive?
+    private var monitoring = false
+    private var inputDeviceID: AudioDeviceID?
     private var monitorConnected = false
 
     /// Zero-network self-monitoring: your own input straight to your headphones
@@ -71,6 +74,7 @@ public final class TakeRecorder: @unchecked Sendable {
             monitorConnected = false
         }
         try engine.inputNode.auAudioUnit.setDeviceID(id)
+        inputDeviceID = id
         if wasRunning { try startMonitoring() }
     }
 
@@ -89,9 +93,16 @@ public final class TakeRecorder: @unchecked Sendable {
         }
         engine.prepare()
         try engine.start()
+        monitoring = true
+        if keepAlive == nil {
+            keepAlive = EngineKeepAlive(engine, restore: { [weak self] in
+                if let self, let id = self.inputDeviceID { try? self.engine.inputNode.auAudioUnit.setDeviceID(id) }
+            }, shouldRun: { [weak self] in self?.monitoring ?? false })
+        }
     }
 
     public func stopMonitoring() {
+        monitoring = false
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
     }

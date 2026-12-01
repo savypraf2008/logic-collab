@@ -123,30 +123,91 @@ final class AspectVideoView: NSView, RTCVideoViewDelegate {
     }
 }
 
-/// Host: studio sync switch + the one-time Logic routing it needs.
+/// Host: the studio sync switch.
 struct StudioSyncPanel: View {
     @EnvironmentObject var session: SessionViewModel
 
     var body: some View {
         GroupBox("Studio sync: hear guests and the music together") {
             VStack(alignment: .leading, spacing: 8) {
-                Toggle(isOn: $session.studioSync) {
-                    Text(session.studioSync
-                         ? "On: you hear Logic and every guest lined up\(session.syncDelayMs.map { ", \($0) ms behind live" } ?? "")"
-                         : "Off: you hear Logic live and guests late")
+                HStack(spacing: 12) {
+                    SyncPill()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.studioSync
+                             ? "You hear Logic and every guest lined up\(session.syncDelayMs.map { ", \($0) ms behind live" } ?? "")."
+                             : session.routingReady ? "You hear Logic live; guests arrive late." : "Needs a one-time Logic setting.")
+                            .font(.callout)
+                        Text("Toggle any time: the button, Session ▸ Studio Sync, or **\(GlobalHotKey.studioSyncLabel)** from inside Logic (you'll hear a click).")
+                            .font(.caption).foregroundStyle(Theme.textSecondary)
+                    }
+                    Spacer()
+                    Button(session.routingReady ? "Setup…" : "Set up (1 min)") { session.showSyncSetup = true }
                 }
-                .toggleStyle(.switch)
-                Text("Your guests' playing reaches you late. Studio sync delays *your* playback of Logic by the same amount, so the beat and their performance land together in your headphones, like they're in the room. Guests hear themselves instantly on their side.")
-                    .font(.caption).foregroundStyle(Theme.textSecondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("One-time Logic setup for studio sync:").font(.caption.bold())
-                    Text("• Settings ▸ Audio ▸ Devices ▸ **Output Device: BlackHole 2ch** (Logic goes silent; the app plays it back in sync)")
-                    Text("• **Input Device: BlackHole 16ch** (guests' live inputs). Add your own interface via an Aggregate Device if you also record yourself.")
-                    Text("• Your headphones = your Mac's normal sound output (the app plays the synced mix there).")
-                    Text("• Transport reacts ~\(session.syncDelayMs ?? 400) ms late while it's on, so turn it off for detailed editing.")
+                if session.studioSync {
+                    Text("Logic's transport and knobs are heard ~\(session.syncDelayMs ?? 400) ms late while it's on, so switch it off for detailed editing.")
+                        .font(.caption).foregroundStyle(Theme.textSecondary)
                 }
-                .font(.caption).foregroundStyle(Theme.textSecondary)
             }
+        }
+        .sheet(isPresented: $session.showSyncSetup) { SyncSetupSheet().environmentObject(session) }
+    }
+}
+
+/// One-time setup: Logic ▸ Output Device = BlackHole 2ch.
+struct SyncSetupSheet: View {
+    @EnvironmentObject var session: SessionViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Set up studio sync").font(.title2.weight(.heavy)).foregroundStyle(Theme.purpleBright)
+            Text("Do this once. Afterwards studio sync is a single click or \(GlobalHotKey.studioSyncLabel).")
+                .foregroundStyle(Theme.textSecondary)
+
+            step(1, "In Logic: **Logic Pro ▸ Settings ▸ Audio ▸ Devices**")
+            step(2, "Set **Output Device** to **BlackHole 2ch**. Logic goes silent; Logic Collab plays it in your headphones from now on.")
+            step(3, "Set **Input Device** to **BlackHole 16ch** (guests' live inputs), or an Aggregate Device with your interface + BlackHole 16ch.")
+            step(4, "Click the button below, then press Play in Logic. The meter should move.")
+
+            if session.routingReady {
+                HStack {
+                    Text("Logic → app:").font(.callout)
+                    Meter(left: session.routingMeter, right: session.routingMeter).frame(width: 160)
+                    Text(session.routingHasSignalRecently ? "receiving ✓" : "no sound yet, press Play in Logic")
+                        .font(.caption).foregroundStyle(session.routingHasSignalRecently ? Color.green : Theme.textSecondary)
+                }
+                Text("Hearing Logic twice (a slight echo)? Logic's output is still on your speakers. Set it to BlackHole 2ch.")
+                    .font(.caption).foregroundStyle(Theme.textSecondary)
+            }
+
+            HStack {
+                if session.routingReady {
+                    Button("Stop routing Logic through the app", role: .destructive) { session.disableRouting() }
+                }
+                Spacer()
+                Button("Close") { dismiss() }
+                if !session.routingReady {
+                    Button("Done: route Logic through the app") { session.enableRouting(); session.showSyncSetup = true }
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button(session.studioSync ? "Studio sync is on" : "Turn studio sync on") {
+                        if !session.studioSync { session.toggleStudioSync() }
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(session.studioSync)
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 560)
+        .themedWindow()
+    }
+
+    private func step(_ n: Int, _ text: LocalizedStringKey) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(n)").font(.caption.bold()).frame(width: 22, height: 22).background(Circle().fill(Theme.purple))
+            Text(text)
         }
     }
 }

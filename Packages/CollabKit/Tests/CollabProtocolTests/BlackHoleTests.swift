@@ -15,6 +15,7 @@ final class BlackHoleTests: XCTestCase {
         // "Logic": record from BlackHole input
         let rec = AVAudioEngine()
         try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
+        let recDevice = bh.id
         var onsetHostTime: Double?
         let fmt = rec.inputNode.inputFormat(forBus: 0)
         let inLatency = rec.inputNode.presentationLatency
@@ -31,6 +32,8 @@ final class BlackHoleTests: XCTestCase {
             }
         }
         try rec.start()
+        let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
+        defer { _ = recKeep }
         defer { rec.stop() }
 
         // Host feed: fixed 300 ms delay into BlackHole
@@ -75,6 +78,7 @@ extension BlackHoleTests {
 
         let rec = AVAudioEngine()
         try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
+        let recDevice = bh.id
         let fmt = rec.inputNode.inputFormat(forBus: 0)
         var peaks = [Float](repeating: 0, count: Int(fmt.channelCount))
         let lock = NSLock()
@@ -86,15 +90,18 @@ extension BlackHoleTests {
                 }
             }
         }
-        try rec.start()
-        defer { rec.stop() }
-
+        // Player's device first (switching it would stop an already-running recorder).
         let feed = DAWAudioPlayer(channels: 2, direct: true)
         try feed.start()
         var map = [Int](repeating: -1, count: bh.outputChannels)
         map[2] = 0; map[3] = 1
         try feed.setOutputDevice(bh.id, channelMap: map)
         defer { feed.stop() }
+        try rec.start()
+        let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
+        defer { _ = recKeep }
+        defer { rec.stop() }
+        Thread.sleep(forTimeInterval: 0.2)
 
         var t = Int64(HostClock.now * 48000)
         let end = Date().addingTimeInterval(1.2)
@@ -125,6 +132,7 @@ extension BlackHoleTests {
 
         let rec = AVAudioEngine()
         try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
+        let recDevice = bh.id
         let fmt = rec.inputNode.inputFormat(forBus: 0)
         var onsets = [Int: Double]()
         let lock = NSLock()
@@ -140,9 +148,6 @@ extension BlackHoleTests {
                 }
             }
         }
-        try rec.start()
-        defer { rec.stop() }
-
         func player(channel: Int) throws -> DAWAudioPlayer {
             let p = DAWAudioPlayer(channels: 1, direct: true)
             try p.start()
@@ -154,6 +159,11 @@ extension BlackHoleTests {
         let dawMonitor = try player(channel: 0)    // "Logic" (host DAW, delayed)
         let guestMonitor = try player(channel: 2)  // "guest singing on the beat"
         defer { dawMonitor.stop(); guestMonitor.stop() }
+        try rec.start()          // after the players own the device (see testRecorderSurvives…)
+        let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
+        defer { _ = recKeep }
+        defer { rec.stop() }
+        Thread.sleep(forTimeInterval: 0.2)
 
         // The guest's audio arrives ~180 ms later over the network than the
         // DAW audio is produced locally, but both carry the same host timestamp.
@@ -224,5 +234,133 @@ extension BlackHoleTests {
         let measured = heard - Double(burst) / 48000
         print(String(format: "BlackHole 2ch capture: burst played at T+200 ms, captured stamped T+%.1f ms", measured * 1000))
         XCTAssertEqual(measured, 0.2, accuracy: 0.01)
+    }
+}
+
+extension BlackHoleTests {
+    /// The studio sync switch: Logic audio produced in real time (10 ms chunks,
+    /// like the BlackHole capture) is heard near-live, then 400 ms delayed after
+    /// switching on, then near-live again after switching off.
+    func testStudioSyncToggleTiming() throws {
+        guard ProcessInfo.processInfo.environment["LC_BLACKHOLE"] != nil else { throw XCTSkip("set LC_BLACKHOLE=1") }
+        let bh = try XCTUnwrap(AudioDevices.all().first { $0.name.contains("BlackHole 16ch") })
+        let rec = AVAudioEngine()
+        try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
+        let recDevice = bh.id
+        let fmt = rec.inputNode.inputFormat(forBus: 0)
+        var onsets: [Double] = []
+        var armed = true
+        var tapPeak: Float = 0
+        var tapCalls = 0
+        var playerPeak: Float = 0
+        let lock = NSLock()
+        rec.inputNode.installTap(onBus: 0, bufferSize: 256, format: fmt) { buf, when in
+            guard let d = buf.floatChannelData else { return }
+            let t0 = HostClock.seconds(fromMachTime: when.hostTime)
+            lock.withLock {
+                tapCalls += 1
+                for f in 0..<Int(buf.frameLength) {
+                    tapPeak = max(tapPeak, abs(d[0][f]))
+                    let loud = abs(d[0][f]) > 0.2
+                    if loud && armed { onsets.append(t0 + Double(f) / fmt.sampleRate); armed = false }
+                    if !loud && !armed { armed = true }
+                }
+            }
+        }
+        // Configure the player's device first: switching an engine's device
+        // reconfigures BlackHole and would stop a recorder that's already running.
+        let monitor = DAWAudioPlayer(channels: 1, direct: true)
+        monitor.initialLatency = 0.03
+        try monitor.start()
+        var map = [Int](repeating: -1, count: bh.outputChannels); map[0] = 0
+        try monitor.setOutputDevice(bh.id, channelMap: map)
+        defer { monitor.stop() }
+        try rec.start()
+        let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
+        defer { _ = recKeep }
+        defer { rec.stop() }
+        Thread.sleep(forTimeInterval: 0.2)
+
+        // Three clicks (20 ms each) at 0.5 s, 1.5 s, 2.5 s; switch on at 1.0 s, off at 2.0 s.
+        let start = Int64(HostClock.now * 48000)
+        let clicks = [24_000, 72_000, 120_000].map { start + Int64($0) }
+        var t = start, seq: UInt32 = 0
+        var switchedOn = false, switchedOff = false
+        while t < start + 160_000 {
+            let now = Int64(HostClock.now * 48000)
+            while t <= now {   // only what has "happened" so far, like a live capture
+                let s = (0..<480).map { i -> Float in
+                    let x = t + Int64(i)
+                    return clicks.contains { x >= $0 && x < $0 + 960 } ? (i % 2 == 0 ? 0.7 : -0.7) : 0
+                }
+                monitor.receive(AudioPacket(sequence: seq, hostSampleTime: t, sampleRate: 48000, channels: 1,
+                                            format: .float32, samples: s).encoded())
+                t += 480; seq += 1
+            }
+            playerPeak = max(playerPeak, monitor.stats.peakL)
+            if !switchedOn, now - start > 48_000 { monitor.setFixedDelay(0.4); switchedOn = true }
+            if !switchedOff, now - start > 96_000 { monitor.setDelay(0.03, fixed: false); switchedOff = true }
+            Thread.sleep(forTimeInterval: 0.004)
+        }
+        Thread.sleep(forTimeInterval: 0.6)
+        let o = lock.withLock { onsets }
+        let st = monitor.stats
+        print("debug: tapCalls \(tapCalls) tapPeak \(tapPeak) playerPeak \(playerPeak) latency \(monitor.latencyInfo), onsets \(o.count), received \(st.receivedPackets), late \(st.latePackets), buffer \(Int(st.bufferMs)) ms, delay \(monitor.currentDelay.map { Int($0 * 1000) } ?? -1) ms")
+        guard o.count == 3 else { XCTFail("expected 3 clicks, heard \(o.count)"); return }
+        let delays = zip(o, clicks).map { ($0 - Double($1) / 48000) * 1000 }
+        print("Sync toggle: click heard after", delays.map { String(format: "%.0f ms", $0) }, "(off, ON, off)")
+        XCTAssertLessThan(delays[0], 80, "sync off: near-live")
+        XCTAssertEqual(delays[1], 400, accuracy: 5, "sync on: exactly the sync delay")
+        XCTAssertLessThan(delays[2], 80, "sync off again: back to near-live immediately")
+    }
+}
+
+extension BlackHoleTests {
+    /// A recorder already listening on BlackHole keeps working after another
+    /// engine switches onto the same device (e.g. a second guest joins). This
+    /// is the exact order that made the recorder go silent before EngineKeepAlive.
+    func testRecorderSurvivesAnotherEngineSwitchingDevice() throws {
+        guard ProcessInfo.processInfo.environment["LC_BLACKHOLE"] != nil else { throw XCTSkip("set LC_BLACKHOLE=1") }
+        let bh = try XCTUnwrap(AudioDevices.all().first { $0.name.contains("BlackHole 16ch") })
+        let rec = AVAudioEngine()
+        try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
+        let recDevice = bh.id
+        var calls = 0, peak: Float = 0
+        let lock = NSLock()
+        let fmt = rec.inputNode.inputFormat(forBus: 0)
+        rec.inputNode.installTap(onBus: 0, bufferSize: 512, format: fmt) { buf, _ in
+            lock.withLock { calls += 1; if let d = buf.floatChannelData { for f in 0..<Int(buf.frameLength) { peak = max(peak, abs(d[0][f])) } } }
+        }
+        try rec.start()                                                           // already listening...
+        let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
+        defer { _ = recKeep }
+        let keep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(bh.id) }, shouldRun: { true })
+        defer { rec.stop(); _ = keep }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+
+        let p = DAWAudioPlayer(channels: 1, direct: true)                        // ...then another engine joins the device
+        try p.start()
+        var map = [Int](repeating: -1, count: bh.outputChannels); map[0] = 0
+        try p.setOutputDevice(bh.id, channelMap: map)
+        defer { p.stop() }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        lock.withLock { calls = 0; peak = 0 }
+        var t = Int64(HostClock.now * 48000), seq: UInt32 = 0
+        p.receive(AudioPacket(sequence: 0, hostSampleTime: t, sampleRate: 48000, channels: 1, format: .float32,
+                              samples: [Float](repeating: 0.5, count: 480)).encoded())
+        p.setFixedDelay(0.1)
+        let end = Date().addingTimeInterval(1.2)
+        while Date() < end {
+            while t < Int64(HostClock.now * 48000) + 4800 {
+                p.receive(AudioPacket(sequence: seq, hostSampleTime: t, sampleRate: 48000, channels: 1, format: .float32,
+                                      samples: [Float](repeating: 0.5, count: 480)).encoded())
+                t += 480; seq += 1
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))   // lets the restart notification run
+        }
+        let (c, pk) = lock.withLock { (calls, peak) }
+        print("Recorder after device switch: \(c) buffers, peak \(pk)")
+        XCTAssertGreaterThan(c, 5, "recorder must keep running")
+        XCTAssertEqual(pk, 0.5, accuracy: 0.01, "and still hear BlackHole, not the default mic")
     }
 }

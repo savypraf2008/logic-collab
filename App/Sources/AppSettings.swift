@@ -22,6 +22,10 @@ final class AppSettings: ObservableObject {
     /// Turn OFF when testing two instances on one Mac (it's the same mouse).
     @AppStorage("hostOverride") var hostOverride: Bool = true
 
+    /// Logic's Output Device is set to BlackHole 2ch and the app plays it to the
+    /// host's headphones (makes studio sync a one-click switch).
+    @AppStorage("routeLogicThroughApp") var routeLogicThroughApp: Bool = false
+
     /// Guest takes as 32-bit float WAV (default 24-bit).
     @AppStorage("takeFloat32") var takeFloat32: Bool = false
 

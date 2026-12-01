@@ -23,6 +23,13 @@ struct LogicCollabApp: App {
         .handlesExternalEvents(matching: ["room"])
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandMenu("Session") {
+                Button(session.studioSync ? "Turn Studio Sync Off" : "Turn Studio Sync On") { session.toggleStudioSync() }
+                    .keyboardShortcut("y", modifiers: [.command, .option, .control])
+                    .disabled(session.phase != .hosting)
+                Button(session.cameraOn ? "Turn Camera Off" : "Turn Camera On") { session.cameraOn.toggle() }
+                    .disabled(session.phase == .lobby)
+            }
             CommandGroup(replacing: .help) {
                 Link("Placing takes in Logic (MTC setup)",
                      destination: URL(string: "https://github.com/savypraf2008/logic-collab/blob/main/docs/USER_GUIDE.md#placing-takes-in-logic")!)

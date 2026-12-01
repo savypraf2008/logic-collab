@@ -2,7 +2,9 @@
 
 Free, peer-to-peer music collaboration for Logic Pro on macOS. The host shares their Logic screen and **lossless** DAW audio; a collaborator anywhere (India, Australia, next door) listens, talks back, can drive the host's Mac, and **records takes in full quality on their own Mac that land in the right spot on the host's Logic timeline**.
 
-No servers, no accounts, no subscriptions: two people swap a pair of text codes over any chat app and connect directly.
+No servers, no accounts, no subscriptions: swap a pair of text codes (or share a permanent room link) and connect directly. Up to 5 people, cameras on, everyone hearing the music and each other in time.
+
+![Logic Collab](docs/screenshot-lobby.jpg)
 
 ## Get it
 
@@ -18,7 +20,7 @@ No servers, no accounts, no subscriptions: two people swap a pair of text codes 
 | Screen | ScreenCaptureKit 60 FPS → H.264, guest viewer window |
 | DAW audio | Lossless 16/24-bit PCM or bit-exact **32-bit float**, adaptive jitter buffer |
 | Mixer | Per-source level, **mute, solo**, meters |
-| In-sync monitoring | Guests hear themselves instantly on the music; host **studio sync** plays Logic and every guest lined up (measured 0.00 ms apart) |
+| In-sync monitoring | Guests hear themselves instantly on the music; host **studio sync** plays Logic and every guest lined up (measured 0.00 ms apart), switched instantly with a button or **⌃⌥⌘Y** from inside Logic |
 | Cameras | Webcams both ways for everyone, grid window + picture-in-picture |
 | Talkback | Mic both ways with echo cancellation, mute, push-to-talk |
 | Remote control | Mouse, scroll, keyboard + shortcuts; request/grant; host's mouse instantly takes over |

@@ -10,7 +10,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.10"
-    MARKETING_VERSION: "0.2.0"
+    MARKETING_VERSION: "0.3.0"
     CURRENT_PROJECT_VERSION: "1"
     ARCHS: "$(ARCHS_STANDARD)"   # Universal (arm64 + x86_64) in Release
     DEVELOPMENT_TEAM: ""          # set your Apple Developer Team ID for signing/notarization
