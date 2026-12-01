@@ -122,3 +122,5 @@ Run that twice (or `open -n build/DerivedData/Build/Products/Debug/LogicCollab.a
 | Black screen on guest | Host: grant Screen & System Audio Recording, then quit and reopen the app. |
 | Guest can't control | Host: allow Accessibility for Logic Collab, and turn on *Allow guest to control my Mac*. |
 | Every rebuild re-asks for permissions | Expected with free ad-hoc signing: macOS ties permissions to the exact build. |
+| Dock shows a blank grid icon for Logic Collab | macOS cached the icon while the app was being replaced. Quit Logic Collab, then in Terminal: `rm -f "$(getconf DARWIN_USER_CACHE_DIR)/com.apple.dock.iconcache"; killall Dock`, and reopen it. |
+| Icon is grey instead of purple | That's your Mac's icon style (System Settings ▸ Appearance ▸ Icon & widget style: Clear). Choose Default to see colors. |

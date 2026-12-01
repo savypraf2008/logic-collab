@@ -148,7 +148,11 @@ final class Updater: ObservableObject {
       rm -rf "$STAGE"
     fi
     /usr/bin/xattr -dr com.apple.quarantine "$DEST" 2>/dev/null
+    # New modification date + re-registration so Finder and the Dock fetch the
+    # new icon instead of an entry cached while the old copy was being replaced.
+    /usr/bin/touch "$DEST" "$DEST/Contents" "$DEST/Contents/Info.plist"
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST" 2>/dev/null
+    sleep 0.5
     /usr/bin/open "$DEST"
     rm -rf "$WORK"
     """
