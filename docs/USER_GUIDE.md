@@ -24,7 +24,24 @@ Each pair of codes works once. To reconnect, both click **Leave** and repeat.
 
 - **Floating control bar**: connection dot + round-trip ms, DAW level meter, mic (click = mute; right-click → push-to-talk, then hold), control, record, volume sliders (guest: DAW and Voice separately), pin = always on top.
 - **DAW audio** reaches the guest as lossless PCM (24-bit by default) with an adaptive buffer, typically 80–200 ms behind the host on intercontinental links.
-- **Remote control**: the host turns on *Allow guest to control my Mac* (needs Accessibility permission once). The guest clicks **Request control** in the screen window; mouse, scroll and keyboard shortcuts (Cmd/Opt/Ctrl/Shift) then go to the host's Mac. The host moving their own mouse takes control back instantly.
+- **Remote control (guest edits the host's Logic)**: the host turns on *Let … control my Mac* (needs Accessibility permission once). Control passes to the guest immediately; their mouse, scroll and keyboard shortcuts (Cmd/Opt/Ctrl/Shift) then go to the host's Mac. The host moving their own mouse takes control back; the guest can click **Request control** to get it again.
+
+## 3b. Recording the guest live, straight into Logic
+
+The guest's instrument/mic streams losslessly into the host's Logic as an ordinary input, so the host records it on a normal audio track.
+
+**Host, one time:** install the free BlackHole virtual audio device: `brew install --cask blackhole-2ch` (or the installer from existential.audio).
+
+**Host, in Logic:**
+1. *Logic Pro ▸ Settings ▸ Audio ▸ Devices* → **Input Device: BlackHole 2ch**. If you also record your own interface, make an Aggregate Device in Audio MIDI Setup with your interface + BlackHole 2ch and pick that.
+2. New audio track → input **1** (mono) or **1–2** (stereo, if the guest ticked Stereo) of BlackHole. Record-enable it.
+3. Turn **off** Input Monitoring on that track. Otherwise the guest hears themselves echo back half a second later. Use the app's *Hear them* slider to listen to the guest.
+
+**Guest:** pick the interface under *Record from* and turn on **Send my input live into …'s Logic**. Use your interface's direct monitoring to hear yourself.
+
+**Fixing the delay:** the guest plays in time with what they hear, but their sound has to travel back, so it reaches Logic late. The app locks that lateness to one exact number after 3 seconds and shows it, e.g. *"arrive exactly 430 ms late → set Region ▸ Delay to −430 ms"*. After recording, select the guest's region(s) and enter that value in the Region inspector's **Delay**. It stays the same all session unless you press *Re-measure delay*.
+
+What the host hears live is still late relative to the beat (physics), but the recording lines up after the fix. For perfect, glitch-free quality on long or important takes, use **Record guest take** too: it records on the guest's Mac with no network involved.
 
 ## 4. Recording a guest take
 

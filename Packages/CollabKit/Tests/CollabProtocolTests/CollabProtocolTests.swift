@@ -190,3 +190,20 @@ extension CollabProtocolTests {
         XCTAssertLessThan(s.latePackets, s.receivedPackets / 10)
     }
 }
+
+extension CollabProtocolTests {
+    /// Feeding Logic needs a delay that never drifts, even when packets come late.
+    func testFixedDelayStaysExact() throws {
+        let player = DAWAudioPlayer()
+        let now = Int64(HostClock.now * 48000)
+        player.receive(AudioPacket(sequence: 0, hostSampleTime: now, sampleRate: 48000, channels: 1,
+                                   format: .pcm24, samples: [Float](repeating: 0, count: 320)).encoded())
+        player.setFixedDelay(0.45)
+        XCTAssertEqual(try XCTUnwrap(player.currentDelay), 0.45, accuracy: 1.0 / 48000)
+        // A packet 2 s late would make an adaptive player jump; a fixed one must not move.
+        player.receive(AudioPacket(sequence: 1, hostSampleTime: now - 96_000, sampleRate: 48000, channels: 1,
+                                   format: .pcm24, samples: [Float](repeating: 0, count: 320)).encoded())
+        XCTAssertEqual(try XCTUnwrap(player.currentDelay), 0.45, accuracy: 1.0 / 48000)
+        XCTAssertEqual(player.stats.latePackets, 1)
+    }
+}

@@ -31,8 +31,11 @@ public enum DataChannelLabel: String, Sendable {
     case control
     /// Unreliable + unordered: DAW audio packets (`AudioPacket`). Late audio is useless audio.
     case dawAudio = "daw-audio"
-    /// Reliable + ordered: take file transfer (`FileChunk` frames).
+    /// Reliable + ordered: take file transfer.
     case files
+    /// Unreliable + unordered: the guest's live instrument/mic (`AudioPacket`),
+    /// stamped with the HOST time of the DAW audio the guest was hearing.
+    case guestAudio = "guest-audio"
 }
 
 /// Sent over the `control` data channel.
@@ -56,6 +59,9 @@ public enum ControlMessage: Codable, Sendable, Equatable {
     case takeOffer(TakeMetadata)
     case takeReceived(id: String, savedAs: String)
     case takeFailed(id: String, reason: String)
+
+    /// Guest -> host: live input streaming on/off.
+    case liveInput(enabled: Bool, channels: Int)
 
     case ping(id: UInt32, sentAt: Double)
     case pong(id: UInt32, sentAt: Double)

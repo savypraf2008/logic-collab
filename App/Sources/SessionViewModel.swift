@@ -41,7 +41,26 @@ final class SessionViewModel: ObservableObject {
 
     // Remote control
     @Published var guestHasControl = false
-    @Published var allowGuestControl = false { didSet { if !allowGuestControl { revokeControl(.hostDisabledControl) } } }
+    /// Host: turning this on hands control to the guest right away (and auto-accepts
+    /// their later requests); turning it off takes control back.
+    @Published var allowGuestControl = false {
+        didSet {
+            guard allowGuestControl != oldValue else { return }
+            if allowGuestControl { if connection == .connected { grantControl() } }
+            else { revokeControl(.hostDisabledControl) }
+        }
+    }
+
+    // Live guest input -> host's Logic
+    /// Guest: stream my selected inputs live to the host's Logic.
+    @Published var sendLiveInput = false { didSet { applyLiveInput() } }
+    /// Host: guest is streaming live input.
+    @Published var guestLiveActive = false
+    @Published var liveDelayMs: Int?
+    @Published var liveDeviceName: String?
+    @Published var liveDropped = 0
+    @Published var virtualDeviceInstalled = LiveInputReceiver.virtualDeviceInstalled
+    @Published var monitorGuestVolume: Double = 0.8 { didSet { liveReceiver?.monitorVolume = Float(monitorGuestVolume) } }
 
     // Takes
     @Published var takes: [TakeItem] = []
@@ -49,7 +68,12 @@ final class SessionViewModel: ObservableObject {
     @Published var mtcActive = false
     @Published var inputDevices: [AudioDevice] = []
     @Published var selectedInputDevice: AudioDeviceID? { didSet { applyInputDevice() } }
-    @Published var recordStereo = false { didSet { recorder?.channelSelection = recordStereo ? [0, 1] : [0] } }
+    @Published var recordStereo = false {
+        didSet {
+            recorder?.channelSelection = recordStereo ? [0, 1] : [0]
+            if sendLiveInput { applyLiveInput() }
+        }
+    }
 
     // Guest viewer
     @Published var remoteVideoTrack: RTCVideoTrack?
@@ -68,6 +92,8 @@ final class SessionViewModel: ObservableObject {
     private var recorder: TakeRecorder?
     private var currentTakeID: String?
     private var meterTimer: Timer?
+    private(set) var liveReceiver: LiveInputReceiver?
+    private var liveSender: DAWAudioSender?
 
     init() {
         overrideMonitor.onHostActivity = { [weak self] in
@@ -176,6 +202,10 @@ final class SessionViewModel: ObservableObject {
         if let host { Task { await host.stop() } }
         host = nil
         player?.stop(); player = nil
+        liveReceiver?.stop(); liveReceiver = nil
+        guestLiveActive = false
+        liveDelayMs = nil
+        if sendLiveInput { sendLiveInput = false }
         recorder?.stopMonitoring(); recorder = nil
         remoteVideoTrack = nil
         phase = .lobby
@@ -225,12 +255,52 @@ final class SessionViewModel: ObservableObject {
         if role == .host, let host {
             dawPeak = host.audioSender.peak
             mtcActive = mtc.isReceiving
+            if let live = liveReceiver {
+                if live.lockIfReady(), let d = live.lockedDelay { liveDelayMs = Int((d * 1000).rounded()) }
+                liveDropped = live.droppedPackets
+            }
         } else if let player {
             let s = player.stats
             dawPeak = (s.peakL, s.peakR)
             bufferMs = s.bufferMs
             inputPeak = recorder?.peak ?? 0
         }
+    }
+
+    // MARK: - Live input
+
+    private func applyLiveInput() {
+        guard role == .guest else { return }
+        if sendLiveInput, let peer {
+            let sender = DAWAudioSender()
+            sender.format = .pcm24
+            sender.send = { [weak peer] data in peer?.sendGuestAudio(data) }
+            liveSender = sender
+            recorder?.liveSender = sender
+        } else {
+            recorder?.liveSender = nil
+            liveSender = nil
+        }
+        peer?.sendControl(.liveInput(enabled: sendLiveInput, channels: recordStereo ? 2 : 1))
+    }
+
+    private func startLiveReceiver() {
+        guard liveReceiver == nil else { return }
+        virtualDeviceInstalled = LiveInputReceiver.virtualDeviceInstalled
+        guard let r = LiveInputReceiver() else {
+            errorMessage = "\(peerName.isEmpty ? "Your guest" : peerName) is sending live audio, but no BlackHole virtual device was found. Install it with: brew install --cask blackhole-2ch"
+            return
+        }
+        r.monitorVolume = Float(monitorGuestVolume)
+        liveReceiver = r
+        liveDeviceName = r.deviceName
+        guestLiveActive = true
+        liveDelayMs = nil
+    }
+
+    func relockLiveDelay() {
+        liveReceiver?.relock()
+        liveDelayMs = nil
     }
 
     // MARK: - Remote control
@@ -357,6 +427,12 @@ final class SessionViewModel: ObservableObject {
             injector?.handle(event)
         case let .streamInfo(w, h):
             remoteScreenSize = CGSize(width: w, height: h)
+        case .liveInput(let enabled, _) where role == .host:
+            if enabled { startLiveReceiver() } else {
+                liveReceiver?.stop(); liveReceiver = nil
+                guestLiveActive = false
+                liveDelayMs = nil
+            }
         case .takeStart(let id):
             beginTake(id: id)
         case .takeStop(let id):
@@ -420,6 +496,10 @@ extension SessionViewModel: PeerSessionDelegate {
 
     func peerSession(_ session: PeerSession, didReceiveDAWAudio data: Data) {
         player?.receive(data)  // WebRTC thread; DAWAudioPlayer is thread-safe
+    }
+
+    func peerSession(_ session: PeerSession, didReceiveGuestAudio data: Data) {
+        liveReceiver?.receive(data)  // WebRTC thread; players are thread-safe
     }
 
     func peerSession(_ session: PeerSession, didReceiveFileChunk data: Data) {

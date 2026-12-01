@@ -24,6 +24,8 @@ final class LoopbackTests: XCTestCase {
         func peerSession(_ s: PeerSession, didReceiveDAWAudio d: Data) { lock.withLock { audio.append(d) } }
         func peerSession(_ s: PeerSession, didReceiveFileChunk d: Data) { file.append(d) }
         func peerSession(_ s: PeerSession, didUpdateRTT ms: Double) {}
+        var guestAudio: [Data] = []
+        func peerSession(_ s: PeerSession, didReceiveGuestAudio d: Data) { lock.withLock { guestAudio.append(d) } }
     }
 
     func waitUntil(_ timeout: Double = 15, _ condition: @escaping () -> Bool) async throws {
@@ -106,6 +108,15 @@ final class LoopbackTests: XCTestCase {
         XCTAssertEqual(packets.first?.samples.first ?? 0, 0.25, accuracy: 1e-6)
         XCTAssertEqual(packets.first?.samples[1] ?? 0, -0.25, accuracy: 1e-6)
         print("DAW audio: received \(packets.count) of 300 packets")
+
+        // Live guest input: guest -> host on the unreliable guest-audio channel
+        for i in 0..<100 {
+            guest.sendGuestAudio(AudioPacket(sequence: UInt32(i), hostSampleTime: Int64(i) * 320, sampleRate: 48000,
+                                             channels: 1, format: .pcm24, samples: [Float](repeating: 0.5, count: 320)).encoded())
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        try await waitUntil(5) { hostEvents.lock.withLock { hostEvents.guestAudio.count } >= 95 }
+        print("guest live audio: received \(hostEvents.lock.withLock { hostEvents.guestAudio.count }) of 100 packets")
 
         // File transfer: 3 MB "take", guest -> host
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("lc-loop-\(UUID()).bin")

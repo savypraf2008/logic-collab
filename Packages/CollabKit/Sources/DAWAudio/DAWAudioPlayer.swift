@@ -50,6 +50,7 @@ public final class DAWAudioPlayer: @unchecked Sendable {
     private var slewRemaining: Int64 = 0
     private var renderLeadFrames: Int64 = 1024
     private var outputLatency: Double = 0
+    private var fixed = false
 
     public init() {
         ring = .allocate(capacity: ringFrames * channels)
@@ -89,6 +90,23 @@ public final class DAWAudioPlayer: @unchecked Sendable {
         engine.stop()
         try engine.outputNode.auAudioUnit.setDeviceID(id)
         try start()
+    }
+
+    /// Current end-to-end delay (stream timestamp -> speaker/device), seconds.
+    public var currentDelay: Double? {
+        lock.withLock { offset.map { Double($0) / sampleRate } }
+    }
+
+    /// Locks the delay to an exact value (nil = adaptive again). Used when feeding
+    /// Logic: a constant delay means a constant, correctable offset in recordings.
+    /// Packets that arrive later than this are dropped instead of shifting time.
+    public func setFixedDelay(_ seconds: Double?) {
+        lock.withLock {
+            if let seconds { offset = Int64((seconds * sampleRate).rounded()) }
+            fixed = seconds != nil
+            pendingJump = 0
+            slewRemaining = 0
+        }
     }
 
     /// What the guest is hearing right now/at `guestTime`, expressed on the host clock.
@@ -134,13 +152,14 @@ public final class DAWAudioPlayer: @unchecked Sendable {
             let margin = p.hostSampleTime - readingNow
             if margin < 0 {
                 _stats.latePackets += 1
+                if fixed { return }
                 // Too late: grow the buffer immediately (one small glitch, then stable).
                 pendingJump = max(pendingJump, -margin + Int64(0.02 * sampleRate))
             }
             windowMinMargin = min(windowMinMargin, margin)
 
             // Every 5 s, if even the latest packet had lots of slack, shrink slowly.
-            if now - windowStart > 5 {
+            if !fixed, now - windowStart > 5 {
                 let spare = windowMinMargin - Int64(0.03 * sampleRate)
                 if spare > Int64(0.01 * sampleRate) { slewRemaining = -spare / 2 }
                 windowMinMargin = .max
@@ -164,7 +183,9 @@ public final class DAWAudioPlayer: @unchecked Sendable {
             for i in 0..<frames { outL[i] = 0; outR[i] = 0 }
             return
         }
-        if pendingJump > 0 {
+        if fixed {
+            // constant delay
+        } else if pendingJump > 0 {
             off += pendingJump
             pendingJump = 0
             slewRemaining = 0

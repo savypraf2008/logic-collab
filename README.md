@@ -18,6 +18,7 @@ No servers, no accounts, no subscriptions: two people swap a pair of text codes 
 | DAW audio | Lossless 24-bit (or 16-bit) PCM, adaptive jitter buffer, separate DAW/voice volume |
 | Talkback | Mic both ways with echo cancellation, mute, push-to-talk |
 | Remote control | Mouse, scroll, keyboard + shortcuts; request/grant; host's mouse instantly takes over |
+| Live into Logic | Guest's interface streams losslessly into the host's Logic via BlackHole, at a locked, displayed delay |
 | Remote takes | Guest records 24-bit WAV from their interface → auto-sent to host → BWF-stamped from Logic's MTC for *Move to Recorded Position* |
 | Distribution | Universal (Apple Silicon + Intel) ad-hoc signed zip, ~13 MB |
 

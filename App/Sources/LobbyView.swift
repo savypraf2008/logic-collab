@@ -167,7 +167,11 @@ struct SessionDashboard: View {
             }
 
             if session.role == .host {
-                Toggle("Allow guest to control my Mac", isOn: $session.allowGuestControl)
+                Toggle("Let \(session.peerName.isEmpty ? "guest" : session.peerName) control my Mac (edit my Logic)", isOn: $session.allowGuestControl)
+                if session.guestHasControl {
+                    Text("They're in control now. Move your mouse to take it back.").font(.caption).foregroundStyle(.secondary)
+                }
+                LiveInputPanel()
                 HStack(spacing: 6) {
                     Image(systemName: session.mtcActive ? "checkmark.circle.fill" : "clock.badge.questionmark")
                         .foregroundStyle(session.mtcActive ? .green : .secondary)
@@ -183,6 +187,9 @@ struct SessionDashboard: View {
                     .frame(maxWidth: 320)
                     Toggle("Stereo (inputs 1+2)", isOn: $session.recordStereo)
                 }
+                Toggle("Send my input live into \(session.peerName.isEmpty ? "the host" : session.peerName)'s Logic", isOn: $session.sendLiveInput)
+                Text("They record you directly on a Logic track. Monitor yourself through your interface (direct monitoring), not through them.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Text("Jitter buffer: \(Int(session.bufferMs)) ms").font(.caption).foregroundStyle(.secondary)
             }
 
@@ -243,4 +250,55 @@ struct TakeRow: View {
         case .failed: Image(systemName: "xmark.octagon.fill").foregroundStyle(.orange)
         }
     }
+}
+
+/// Host: status + instructions for recording the guest live in Logic.
+struct LiveInputPanel: View {
+    @EnvironmentObject var session: SessionViewModel
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                if !session.virtualDeviceInstalled {
+                    Label("To record your guest live in Logic, install the free BlackHole virtual audio device:", systemImage: "info.circle")
+                    CodeBox(code: "brew install --cask blackhole-2ch")
+                } else if !session.guestLiveActive {
+                    Text("When \(guest) turns on “Send my input live”, their audio arrives on Logic's **\(session.liveDeviceName ?? "BlackHole 2ch")** input.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    HStack {
+                        Image(systemName: "waveform").foregroundStyle(.green)
+                        Text("\(guest) is live on **\(session.liveDeviceName ?? "BlackHole")** inputs 1–2").font(.callout)
+                        Spacer()
+                        Text("Hear them").font(.caption).foregroundStyle(.secondary)
+                        Slider(value: $session.monitorGuestVolume, in: 0...1).frame(width: 90).controlSize(.small)
+                    }
+                    if let ms = session.liveDelayMs {
+                        let fix = -(ms + Int(session.settings.syncOffsetMs))
+                        Text("Recordings arrive exactly **\(ms) ms** late. After recording, select the region and set **Region ▸ Delay** to **\(fix) ms** in Logic's inspector.")
+                            .font(.callout)
+                            .textSelection(.enabled)
+                        HStack {
+                            if session.liveDropped > 0 {
+                                Text("\(session.liveDropped) late packets dropped").font(.caption).foregroundStyle(.orange)
+                            }
+                            Button("Re-measure delay") { session.relockLiveDelay() }.controlSize(.small)
+                        }
+                    } else {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Measuring the delay (3 s)…").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Text("Logic setup: Settings ▸ Audio ▸ Input Device = \(session.liveDeviceName ?? "BlackHole 2ch") (or an Aggregate Device that includes it), new audio track with input 1 (or 1–2), record-enable it, and turn **off** its Input Monitoring so your guest doesn't hear themselves echo back.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text("Record guest live in Logic").font(.headline)
+        }
+    }
+
+    private var guest: String { session.peerName.isEmpty ? "Your guest" : session.peerName }
 }

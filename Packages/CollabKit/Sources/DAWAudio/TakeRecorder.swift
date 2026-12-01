@@ -24,6 +24,16 @@ public final class TakeRecorder: @unchecked Sendable {
     /// Live input level even when not recording (for the meter).
     public var onLevel: ((Float) -> Void)?
 
+    /// When set, the selected input channels are also streamed live (48 kHz),
+    /// each buffer stamped with the HOST time of the DAW audio heard at that moment,
+    /// so the host can feed them into Logic at a fixed, known delay.
+    public var liveSender: DAWAudioSender? {
+        get { queue.sync { _liveSender } }
+        set { queue.sync { _liveSender = newValue; converter = nil } }
+    }
+    private var _liveSender: DAWAudioSender?
+    private var converter: AVAudioConverter?
+
     private let engine = AVAudioEngine()
     private var writer: WAVWriter?
     private var hostTimeAtFirstSample: Double?
@@ -51,7 +61,7 @@ public final class TakeRecorder: @unchecked Sendable {
         guard !engine.isRunning else { return }
         let input = engine.inputNode
         let format = input.inputFormat(forBus: 0)
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, when in
+        input.installTap(onBus: 0, bufferSize: 512, format: format) { [weak self] buffer, when in
             self?.handle(buffer, when: when)
         }
         engine.prepare()
@@ -105,6 +115,7 @@ public final class TakeRecorder: @unchecked Sendable {
         onLevel?(p)
 
         queue.sync {
+            if let sender = _liveSender { streamLive(buffer, when: when, to: sender) }
             guard isRecording, let writer else { return }
             if awaitingFirstBuffer {
                 awaitingFirstBuffer = false
@@ -120,5 +131,46 @@ public final class TakeRecorder: @unchecked Sendable {
             }
             try? writer.write(interleaved: interleaved)
         }
+    }
+
+    /// Runs on `queue`.
+    private func streamLive(_ buffer: AVAudioPCMBuffer, when: AVAudioTime, to sender: DAWAudioSender) {
+        guard let data = buffer.floatChannelData, let player else { return }
+        let t = when.isHostTimeValid ? HostClock.seconds(fromMachTime: when.hostTime) : HostClock.now
+        guard let heard = player.hostTime(forGuestTime: t - engine.inputNode.presentationLatency) else { return }
+        let available = Int(buffer.format.channelCount)
+        let selection = channelSelection.filter { $0 < available }
+        guard !selection.isEmpty else { return }
+        let frames = buffer.frameLength
+        let rate = buffer.format.sampleRate
+        guard let inFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
+                                           channels: AVAudioChannelCount(selection.count), interleaved: false),
+              let selected = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: frames),
+              let dst = selected.floatChannelData else { return }
+        selected.frameLength = frames
+        for (i, c) in selection.enumerated() {
+            dst[i].update(from: data[c], count: Int(frames))
+        }
+        if rate == 48_000 {
+            sender.push(selected, hostTime: heard)
+            return
+        }
+        // Interface at 44.1/88.2/96 kHz: resample to the 48 kHz stream rate.
+        let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                      channels: inFormat.channelCount, interleaved: false)!
+        if converter == nil || converter?.inputFormat != inFormat {
+            converter = AVAudioConverter(from: inFormat, to: outFormat)
+        }
+        guard let converter,
+              let out = AVAudioPCMBuffer(pcmFormat: outFormat,
+                                         frameCapacity: AVAudioFrameCount(Double(frames) * 48_000 / rate) + 64) else { return }
+        var supplied = false
+        converter.convert(to: out, error: nil) { _, status in
+            if supplied { status.pointee = .noDataNow; return nil }
+            supplied = true
+            status.pointee = .haveData
+            return selected
+        }
+        if out.frameLength > 0 { sender.push(out, hostTime: heard) }
     }
 }

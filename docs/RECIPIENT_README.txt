@@ -49,6 +49,9 @@ The guest's performance is recorded on the guest's own Mac in full quality
   4. The WAV appears on the host's Mac in Music ▸ Logic Collab ▸ Takes.
      The guest keeps a copy in Music ▸ Logic Collab ▸ My Takes.
 
+LIVE INTO THE HOST'S LOGIC: turn on "Send my input live into ...'s Logic" and
+the host can record you directly on a Logic track while you play.
+
 If the host turned on Logic's MTC output (see the user guide), the take lands in
 exactly the right place: drag it onto a track, then Edit ▸ Move ▸ To Recorded Position.
 
