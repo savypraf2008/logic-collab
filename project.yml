@@ -11,7 +11,7 @@ settings:
   base:
     SWIFT_VERSION: "5.10"
     MARKETING_VERSION: "0.3.0"
-    CURRENT_PROJECT_VERSION: "1"
+    CURRENT_PROJECT_VERSION: "3"
     ARCHS: "$(ARCHS_STANDARD)"   # Universal (arm64 + x86_64) in Release
     DEVELOPMENT_TEAM: ""          # set your Apple Developer Team ID for signing/notarization
 
@@ -41,6 +41,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: Logic Collab
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSApplicationCategoryType: public.app-category.music
         LSMinimumSystemVersion: "14.0"
         NSMicrophoneUsageDescription: Logic Collab uses your microphone for talkback with your collaborator.
