@@ -60,6 +60,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.logiccollab.app
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # Hardened runtime is only needed for notarization ($99/yr). Free ad-hoc
         # builds leave it off so the embedded WebRTC.framework loads.
         ENABLE_HARDENED_RUNTIME: NO
