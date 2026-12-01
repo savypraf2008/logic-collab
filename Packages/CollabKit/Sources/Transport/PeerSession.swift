@@ -3,143 +3,236 @@ import Foundation
 import WebRTC
 
 public protocol PeerSessionDelegate: AnyObject {
-    func peerSession(_ session: PeerSession, didChangeState state: RTCIceConnectionState)
+    func peerSession(_ session: PeerSession, didChangeState state: PeerSession.State)
     func peerSession(_ session: PeerSession, didReceiveRemoteVideo track: RTCVideoTrack)
     func peerSession(_ session: PeerSession, didReceiveRemoteAudio track: RTCAudioTrack)
     func peerSession(_ session: PeerSession, didReceiveControl message: ControlMessage)
+    /// Called on a WebRTC thread — keep it fast.
+    func peerSession(_ session: PeerSession, didReceiveDAWAudio data: Data)
+    func peerSession(_ session: PeerSession, didReceiveFileChunk data: Data)
     func peerSession(_ session: PeerSession, didUpdateRTT ms: Double)
 }
 
-/// One RTCPeerConnection for one MediaChannel (.daw or .talkback).
-/// The Host is always the offerer; the Guest answers.
+/// One RTCPeerConnection carrying everything:
+///   - screen video (host -> guest), H.264 hardware encode
+///   - talkback mic (both ways) through WebRTC's voice pipeline (echo cancel etc.)
+///   - data channels: `control` (reliable), `daw-audio` (unreliable), `files` (reliable)
+///
+/// Connection setup is serverless: the host's offer and the guest's answer are
+/// exchanged as `InviteCode` text. We wait for ICE gathering to finish before
+/// producing a code, so each side's code already contains all its candidates.
 public final class PeerSession: NSObject {
-    public let channel: MediaChannel
+    public enum State: String, Sendable {
+        case new, waitingForResponse, connecting, connected, disconnected, failed
+    }
+
     public let role: PeerRole
     public weak var delegate: PeerSessionDelegate?
+    public private(set) var state: State = .new {
+        didSet { if state != oldValue { notify { $0.peerSession(self, didChangeState: self.state) } } }
+    }
 
-    let factory: RTCPeerConnectionFactory
+    public private(set) var localMicTrack: RTCAudioTrack?
+    public private(set) var remoteVoiceTrack: RTCAudioTrack?
+
     let pc: RTCPeerConnection
-    private let signaling: SignalingClient
-    private var controlChannel: RTCDataChannel?
+    private var channels: [DataChannelLabel: RTCDataChannel] = [:]
     private var statsTimer: Timer?
+    private var gatheringContinuation: CheckedContinuation<Void, Never>?
 
-    public init(channel: MediaChannel, role: PeerRole, iceServers: [IceServerConfig], signaling: SignalingClient) {
-        self.channel = channel
+    public static let factory: RTCPeerConnectionFactory = {
+        RTCInitializeSSL()
+        return RTCPeerConnectionFactory(encoderFactory: RTCDefaultVideoEncoderFactory(),
+                                        decoderFactory: RTCDefaultVideoDecoderFactory())
+    }()
+
+    public init(role: PeerRole, iceServers: [IceServerConfig]) {
         self.role = role
-        self.signaling = signaling
-        self.factory = channel == .daw ? WebRTCFactory.daw : WebRTCFactory.voice
+        let config = RTCConfiguration()
+        config.iceServers = iceServers.map {
+            RTCIceServer(urlStrings: $0.urls, username: $0.username, credential: $0.credential)
+        }
+        config.sdpSemantics = .unifiedPlan
+        config.bundlePolicy = .maxBundle
+        config.rtcpMuxPolicy = .require
+        config.continualGatheringPolicy = .gatherOnce
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-        let config = WebRTCFactory.configuration(iceServers: iceServers)
-        guard let pc = factory.peerConnection(with: config, constraints: constraints, delegate: nil) else {
+        guard let pc = Self.factory.peerConnection(with: config, constraints: constraints, delegate: nil) else {
             fatalError("Failed to create RTCPeerConnection")
         }
         self.pc = pc
         super.init()
         pc.delegate = self
 
-        if channel == .daw && role == .host {
-            // Ordered + reliable: a dropped mouseUp would leave a button stuck down.
-            let cfg = RTCDataChannelConfiguration()
-            cfg.isOrdered = true
-            controlChannel = pc.dataChannel(forLabel: "control", configuration: cfg)
-            controlChannel?.delegate = self
+        if role == .host {
+            makeChannel(.control, ordered: true, maxRetransmits: nil)
+            makeChannel(.dawAudio, ordered: false, maxRetransmits: 0)
+            makeChannel(.files, ordered: true, maxRetransmits: nil)
         }
     }
 
     // MARK: Tracks
 
-    /// Host: add the screen video track (send-only).
-    public func addScreenTrack(_ track: RTCVideoTrack) {
-        let init_ = RTCRtpTransceiverInit()
-        init_.direction = .sendOnly
-        init_.streamIds = ["daw"]
-        let transceiver = pc.addTransceiver(with: track, init: init_)
-        preferCodec(transceiver, mimePrefix: "video/H264")
-        // Favor sharp frames (text in plugin UIs) and cap bitrate.
-        if let sender = transceiver?.sender {
-            let params = sender.parameters
-            params.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainResolution.rawValue)
-            for enc in params.encodings {
-                enc.maxBitrateBps = 12_000_000
-                enc.maxFramerate = 60
-            }
-            sender.parameters = params
+    /// Host: screen video, send-only.
+    public func addScreenTrack(_ track: RTCVideoTrack, maxBitrate: Int = 6_000_000) {
+        let initDict = RTCRtpTransceiverInit()
+        initDict.direction = .sendOnly
+        initDict.streamIds = ["screen"]
+        guard let transceiver = pc.addTransceiver(with: track, init: initDict) else { return }
+        let caps = Self.factory.rtpSenderCapabilities(forKind: kRTCMediaStreamTrackKindVideo)
+        let h264 = caps.codecs.filter { $0.mimeType.lowercased().hasSuffix("h264") }
+        if !h264.isEmpty {
+            try? transceiver.setCodecPreferences(h264 + caps.codecs.filter { !$0.mimeType.lowercased().hasSuffix("h264") }, error: ())
         }
+        let params = transceiver.sender.parameters
+        params.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainResolution.rawValue)
+        for enc in params.encodings {
+            enc.maxBitrateBps = NSNumber(value: maxBitrate)
+            enc.maxFramerate = 60
+        }
+        transceiver.sender.parameters = params
     }
 
-    /// Adds an audio track. For .daw this is the raw stereo DAW mix; for
-    /// .talkback it's the mic with voice processing.
-    public func addLocalAudio(trackID: String) -> RTCAudioTrack {
-        let constraints = channel == .daw ? WebRTCFactory.rawAudioConstraints : WebRTCFactory.voiceAudioConstraints
-        let source = factory.audioSource(with: constraints)
-        let track = factory.audioTrack(with: source, trackId: trackID)
-        pc.add(track, streamIds: [channel.rawValue])
-        return track
+    /// Guest: make sure the offer/answer has a receive slot for video.
+    public func addVideoReceiver() {
+        let initDict = RTCRtpTransceiverInit()
+        initDict.direction = .recvOnly
+        pc.addTransceiver(of: .video, init: initDict)
     }
 
-    // MARK: Negotiation
-
-    public func makeOffer() {
-        let c = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-        pc.offer(for: c) { [weak self] sdp, _ in
-            guard let self, let sdp else { return }
-            let munged = self.munge(sdp)
-            self.pc.setLocalDescription(munged) { _ in
-                self.signaling.send(.offer(sdp: munged.sdp, channel: self.channel))
-            }
-        }
+    /// Both: talkback mic with echo cancellation, noise suppression and AGC.
+    public func addTalkbackMic() {
+        let constraints = RTCMediaConstraints(mandatoryConstraints: [
+            "googEchoCancellation": "true",
+            "googAutoGainControl": "true",
+            "googNoiseSuppression": "true",
+            "googHighpassFilter": "true",
+        ], optionalConstraints: nil)
+        let source = Self.factory.audioSource(with: constraints)
+        let track = Self.factory.audioTrack(with: source, trackId: "mic")
+        pc.add(track, streamIds: ["talkback"])
+        localMicTrack = track
     }
 
-    public func handle(_ message: SignalMessage) {
-        switch message {
-        case let .offer(sdp, ch) where ch == channel:
-            pc.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: sdp)) { [weak self] _ in
-                guard let self else { return }
-                let c = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-                self.pc.answer(for: c) { sdp, _ in
-                    guard let sdp else { return }
-                    let munged = self.munge(sdp)
-                    self.pc.setLocalDescription(munged) { _ in
-                        self.signaling.send(.answer(sdp: munged.sdp, channel: self.channel))
-                    }
-                }
-            }
-        case let .answer(sdp, ch) where ch == channel:
-            pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: sdp)) { _ in }
-        case let .candidate(sdp, idx, mid, ch) where ch == channel:
-            pc.add(RTCIceCandidate(sdp: sdp, sdpMLineIndex: idx, sdpMid: mid)) { _ in }
-        default:
-            break
-        }
+    public var micEnabled: Bool {
+        get { localMicTrack?.isEnabled ?? false }
+        set { localMicTrack?.isEnabled = newValue }
+    }
+
+    /// 0...1 volume for the other person's voice.
+    public func setVoiceVolume(_ v: Double) {
+        remoteVoiceTrack?.source.volume = v * 10  // RTCAudioSource volume is 0...10
+    }
+
+    // MARK: Invite flow
+
+    /// Host step 1: returns the invite code to send to the guest.
+    public func createInvite(name: String) async throws -> String {
+        let offer = try await pc.offer(for: Self.noConstraints)
+        try await pc.setLocalDescription(offer)
+        await waitForGathering()
+        state = .waitingForResponse
+        return try InviteCode(kind: .invite, sdp: pc.localDescription?.sdp ?? offer.sdp, name: name).encoded()
+    }
+
+    /// Guest step: takes the host's invite, returns the response code to send back.
+    public func acceptInvite(_ code: String, name: String) async throws -> (response: String, hostName: String) {
+        let invite = try InviteCode.decode(code)
+        guard invite.kind == .invite else { throw InviteCode.InviteError.wrongKind }
+        try await pc.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: invite.sdp))
+        let answer = try await pc.answer(for: Self.noConstraints)
+        try await pc.setLocalDescription(answer)
+        await waitForGathering()
+        state = .connecting
+        let response = try InviteCode(kind: .response, sdp: pc.localDescription?.sdp ?? answer.sdp, name: name).encoded()
+        return (response, invite.name)
+    }
+
+    /// Host step 2: apply the guest's response code. Returns the guest's name.
+    public func acceptResponse(_ code: String) async throws -> String {
+        let response = try InviteCode.decode(code)
+        guard response.kind == .response else { throw InviteCode.InviteError.wrongKind }
+        try await pc.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: response.sdp))
+        state = .connecting
+        return response.name
     }
 
     public func close() {
         statsTimer?.invalidate()
-        controlChannel?.close()
+        channels.values.forEach { $0.close() }
         pc.close()
+        state = .disconnected
     }
 
-    // MARK: Control channel
+    // MARK: Data channels
 
     public func sendControl(_ message: ControlMessage) {
-        guard let dc = controlChannel, dc.readyState == .open,
-              let data = try? WireCoder.encode(message) else { return }
+        guard let data = try? WireCoder.encode(message) else { return }
+        send(data, on: .control)
+    }
+
+    public func sendDAWAudio(_ data: Data) {
+        // Drop rather than queue: if SCTP is backed up, old audio is worthless.
+        guard let dc = channels[.dawAudio], dc.bufferedAmount < 64_000 else { return }
+        send(data, on: .dawAudio)
+    }
+
+    /// Reliable file bytes. Waits while the channel buffer is full.
+    public func sendFile(_ url: URL, chunkSize: Int = 16_000, progress: @escaping (Double) -> Void) async throws {
+        guard let dc = channels[.files] else { throw URLError(.notConnectedToInternet) }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let total = Double((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 1)
+        var sent = 0.0
+        while let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty {
+            while dc.bufferedAmount > 1_000_000 {
+                try await Task.sleep(nanoseconds: 20_000_000)
+                guard dc.readyState == .open else { throw URLError(.networkConnectionLost) }
+            }
+            dc.sendData(RTCDataBuffer(data: chunk, isBinary: true))
+            sent += Double(chunk.count)
+            progress(sent / total)
+        }
+    }
+
+    private func send(_ data: Data, on label: DataChannelLabel) {
+        guard let dc = channels[label], dc.readyState == .open else { return }
         dc.sendData(RTCDataBuffer(data: data, isBinary: true))
+    }
+
+    private func makeChannel(_ label: DataChannelLabel, ordered: Bool, maxRetransmits: Int32?) {
+        let cfg = RTCDataChannelConfiguration()
+        cfg.isOrdered = ordered
+        if let maxRetransmits { cfg.maxRetransmits = maxRetransmits }
+        if let dc = pc.dataChannel(forLabel: label.rawValue, configuration: cfg) {
+            dc.delegate = self
+            channels[label] = dc
+        }
     }
 
     // MARK: Private
 
-    private func munge(_ sdp: RTCSessionDescription) -> RTCSessionDescription {
-        guard channel == .daw else { return sdp }
-        return RTCSessionDescription(type: sdp.type, sdp: SDPMunger.enableHighQualityStereoOpus(sdp.sdp))
+    private static let noConstraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
+
+    private func waitForGathering(timeout: Double = 5) async {
+        if pc.iceGatheringState == .complete { return }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            DispatchQueue.main.async {
+                self.gatheringContinuation = c
+                DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { self.finishGathering() }
+            }
+        }
     }
 
-    private func preferCodec(_ transceiver: RTCRtpTransceiver?, mimePrefix: String) {
-        guard let transceiver else { return }
-        let caps = factory.rtpSenderCapabilities(forKind: kRTCMediaStreamTrackKindVideo)
-        let preferred = caps.codecs.filter { $0.mimeType.hasPrefix(mimePrefix) }
-        let rest = caps.codecs.filter { !$0.mimeType.hasPrefix(mimePrefix) }
-        try? transceiver.setCodecPreferences(preferred + rest, error: ())
+    private func finishGathering() {
+        gatheringContinuation?.resume()
+        gatheringContinuation = nil
+    }
+
+    private func notify(_ body: @escaping (PeerSessionDelegate) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            if let d = self?.delegate { body(d) }
+        }
     }
 
     private func startStats() {
@@ -149,8 +242,8 @@ public final class PeerSession: NSObject {
             self.pc.statistics { report in
                 for stat in report.statistics.values where stat.type == "candidate-pair" {
                     if stat.values["nominated"] as? Bool == true,
-                       let rtt = stat.values["currentRoundTripTime"] as? Double {
-                        self.delegate?.peerSession(self, didUpdateRTT: rtt * 1000)
+                       let rtt = (stat.values["currentRoundTripTime"] as? NSNumber)?.doubleValue {
+                        self.notify { $0.peerSession(self, didUpdateRTT: rtt * 1000) }
                     }
                 }
             }
@@ -159,46 +252,72 @@ public final class PeerSession: NSObject {
 }
 
 extension PeerSession: RTCPeerConnectionDelegate {
-    public func peerConnection(_ pc: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
-        signaling.send(.candidate(sdp: candidate.sdp, sdpMLineIndex: candidate.sdpMLineIndex,
-                                  sdpMid: candidate.sdpMid, channel: channel))
+    public func peerConnection(_ pc: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
+        if newState == .complete { DispatchQueue.main.async { self.finishGathering() } }
     }
 
-    public func peerConnection(_ pc: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
+    @objc(peerConnection:didChangeConnectionState:)
+    public func peerConnection(_ pc: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
         DispatchQueue.main.async {
-            if newState == .connected { self.startStats() }
-            self.delegate?.peerSession(self, didChangeState: newState)
+            switch newState {
+            case .connected:
+                self.state = .connected
+                self.startStats()
+            case .disconnected: self.state = .disconnected
+            case .failed: self.state = .failed
+            case .closed: self.state = .disconnected
+            default: break
+            }
         }
     }
 
+    @objc(peerConnection:didStartReceivingOnTransceiver:)
     public func peerConnection(_ pc: RTCPeerConnection, didStartReceivingOn transceiver: RTCRtpTransceiver) {
+        let track = transceiver.receiver.track
         DispatchQueue.main.async {
-            if let v = transceiver.receiver.track as? RTCVideoTrack {
+            if let v = track as? RTCVideoTrack {
                 self.delegate?.peerSession(self, didReceiveRemoteVideo: v)
-            } else if let a = transceiver.receiver.track as? RTCAudioTrack {
+            } else if let a = track as? RTCAudioTrack {
+                self.remoteVoiceTrack = a
                 self.delegate?.peerSession(self, didReceiveRemoteAudio: a)
             }
         }
     }
 
     public func peerConnection(_ pc: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {
-        controlChannel = dataChannel
+        guard let label = DataChannelLabel(rawValue: dataChannel.label) else { return }
         dataChannel.delegate = self
+        DispatchQueue.main.async { self.channels[label] = dataChannel }
     }
 
+    public func peerConnection(_ pc: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {}
+    public func peerConnection(_ pc: RTCPeerConnection, didChange newState: RTCIceConnectionState) { if ProcessInfo.processInfo.environment["LC_DEBUG"] != nil { print("[\(role)] ice state \(newState.rawValue)") } }
     public func peerConnection(_ pc: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
     public func peerConnection(_ pc: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
     public func peerConnection(_ pc: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
     public func peerConnectionShouldNegotiate(_ pc: RTCPeerConnection) {}
-    public func peerConnection(_ pc: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
     public func peerConnection(_ pc: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
 }
 
 extension PeerSession: RTCDataChannelDelegate {
-    public func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {}
+    public func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
+        if dataChannel.label == DataChannelLabel.control.rawValue, dataChannel.readyState == .open {
+            notify { $0.peerSession(self, didReceiveControl: .hello(role: self.role == .host ? .guest : .host, appVersion: "")) }
+        }
+    }
 
     public func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        guard let msg = try? WireCoder.decode(ControlMessage.self, from: buffer.data) else { return }
-        DispatchQueue.main.async { self.delegate?.peerSession(self, didReceiveControl: msg) }
+        switch DataChannelLabel(rawValue: dataChannel.label) {
+        case .dawAudio:
+            delegate?.peerSession(self, didReceiveDAWAudio: buffer.data)
+        case .files:
+            let data = buffer.data
+            notify { $0.peerSession(self, didReceiveFileChunk: data) }
+        case .control:
+            guard let msg = try? WireCoder.decode(ControlMessage.self, from: buffer.data) else { return }
+            notify { $0.peerSession(self, didReceiveControl: msg) }
+        case nil:
+            break
+        }
     }
 }

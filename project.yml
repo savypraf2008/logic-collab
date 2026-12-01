@@ -35,6 +35,8 @@ targets:
         product: RemoteInput
       - package: CollabKit
         product: Transport
+      - package: CollabKit
+        product: DAWAudio
     info:
       path: App/Info.plist
       properties:
@@ -45,9 +47,6 @@ targets:
         NSCameraUsageDescription: Logic Collab can share your webcam with your collaborator.
         NSScreenCaptureUsageDescription: Logic Collab shares your screen and DAW audio with your collaborator.
         NSAppleEventsUsageDescription: Logic Collab lets your collaborator control this Mac when you allow it.
-        CFBundleURLTypes:
-          - CFBundleURLName: com.logiccollab.join
-            CFBundleURLSchemes: [logiccollab]
     entitlements:
       path: App/LogicCollab.entitlements
       properties:
@@ -61,7 +60,9 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.logiccollab.app
-        ENABLE_HARDENED_RUNTIME: YES
+        # Hardened runtime is only needed for notarization ($99/yr). Free ad-hoc
+        # builds leave it off so the embedded WebRTC.framework loads.
+        ENABLE_HARDENED_RUNTIME: NO
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_IDENTITY: "-"   # ad-hoc for local dev; Developer ID for distribution
         COMBINE_HIDPI_IMAGES: YES

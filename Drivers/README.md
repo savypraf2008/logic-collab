@@ -10,4 +10,4 @@ Until it exists, use [BlackHole](https://github.com/ExistentialAudio/BlackHole)
 for our own driver, the driver must be GPL-3.0 as well — keep it a separate,
 separately-licensed component.
 
-See `docs/ARCHITECTURE.md` → "Phase 2".
+Not needed for the current take workflow (guest records locally, file is transferred and auto-placed). This would add *live* guest input into Logic.

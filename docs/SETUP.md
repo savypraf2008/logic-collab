@@ -1,65 +1,46 @@
-# Setup
+# Developer setup
 
 ## Requirements
 
-- macOS 14 Sonoma or newer (ScreenCaptureKit audio capture needs 13+, we target 14 for SwiftUI APIs), Apple Silicon recommended
-- Xcode 16+ (Swift 5.10+)
-- Homebrew: `brew install xcodegen node`
+- macOS 14+ (Apple Silicon or Intel), Xcode 16+
+- `brew install xcodegen`
 
-## First-time setup
+## Build & run
 
 ```bash
-git clone <your-repo-url> Logic_Collab
-cd Logic_Collab
-./scripts/bootstrap.sh
+./scripts/bootstrap.sh          # resolve packages, generate LogicCollab.xcodeproj, run tests
+open LogicCollab.xcodeproj      # run the LogicCollab scheme
 ```
 
-`bootstrap.sh` resolves Swift packages (downloads the prebuilt `WebRTC.xcframework`), generates `LogicCollab.xcodeproj` from `project.yml`, and installs the signaling server's dependencies.
+`LogicCollab.xcodeproj` is generated from `project.yml`; edit that, not the project.
 
-## Running locally (two Macs, or one Mac for UI work)
+## Tests
 
-1. Start the signaling relay:
-   ```bash
-   cd signaling && npm start
-   ```
-2. Open `LogicCollab.xcodeproj`, run the **LogicCollab** scheme.
-3. For a second machine, point it at your relay:
-   ```bash
-   LOGICCOLLAB_SIGNALING=ws://<host-ip>:8787 open build/DerivedData/Build/Products/Debug/LogicCollab.app
-   ```
+```bash
+cd Packages/CollabKit && swift test
+```
 
-## macOS permissions (Host)
+- `CollabProtocolTests`: packets, invite codes, BWF writer, MTC decoding, sender continuity, player rendering through Core Audio.
+- `TransportTests/LoopbackTests`: a full host+guest session over real WebRTC in one process (handshake, control, video, 300 DAW packets, 3 MB file). It runs ICE on the loopback adapter, because the macOS firewall silently drops inbound UDP to test runners. If you run tests from a sandboxed shell, run them unsandboxed.
 
-Granted per-binary in **System Settings → Privacy & Security**:
+## Make a build to send someone
 
-| Permission | Why | When it's requested |
-|---|---|---|
-| Screen & System Audio Recording | ScreenCaptureKit video + DAW audio | First "Host a session" |
-| Accessibility | Inject guest mouse/keyboard, host-override event tap | First time you grant guest control |
-| Microphone | Talkback | First unmute |
-| Camera | Optional webcam | First camera toggle |
+```bash
+./scripts/package.sh            # → dist/LogicCollab-<version>.zip (universal, ad-hoc signed)
+```
 
-> Rebuilding with a different signature makes TCC forget grants. For a stable dev identity, set `DEVELOPMENT_TEAM` in `project.yml` and use "Apple Development" signing instead of ad-hoc.
+Bump `MARKETING_VERSION` in `project.yml` for each release. Share via any file host, or a GitHub Release:
 
-## Internet connectivity (different Wi-Fi networks)
+```bash
+gh release create v0.1.0 dist/LogicCollab-0.1.0.zip --title "Logic Collab 0.1.0" --notes "First test build"
+```
 
-- **STUN** (public Google/Cloudflare servers) handles most home/office NATs.
-- **TURN** is required for symmetric NATs, campus/corporate Wi-Fi, and some mobile hotspots. Options:
-  - Self-host [coturn](https://github.com/coturn/coturn) on a small VPS, or
-  - A hosted TURN provider's free tier.
-  
-  Then start the relay with:
-  ```bash
-  TURN_URLS="turn:turn.example.com:3478?transport=udp,turns:turn.example.com:5349" \
-  TURN_USERNAME=user TURN_CREDENTIAL=secret npm start
-  ```
-- Deploy the relay anywhere that supports WebSockets (Fly.io, Render, a VPS). It carries only a few KB per session.
+(A **private** repo's releases are only downloadable by collaborators: add your tester as one, make the repo public, or send the zip directly.)
 
-## Distribution
+## Optional: TURN for strict networks
 
-The app is **not sandboxed** (required for `CGEvent` injection), so it ships outside the Mac App Store:
+Most home connections connect with STUN alone. Campus/office Wi-Fi, VPNs and some mobile carriers (CGNAT) need a TURN relay. Free options: some hosted TURN providers have a small free monthly tier (check current limits), or run [coturn](https://github.com/coturn/coturn) on an always-free cloud VM. Enter the URL/username/credential in **Settings ▸ Network** on both Macs.
 
-1. Set `DEVELOPMENT_TEAM` and switch `CODE_SIGN_IDENTITY` to "Developer ID Application".
-2. Archive a universal Release build.
-3. `xcrun notarytool submit LogicCollab.zip --keychain-profile <profile> --wait`
-4. `xcrun stapler staple LogicCollab.app`, then ship a DMG.
+## Upgrading to notarized builds later ($99/yr)
+
+Set `DEVELOPMENT_TEAM`, switch `CODE_SIGN_IDENTITY` to "Developer ID Application", set `ENABLE_HARDENED_RUNTIME: YES` (add `com.apple.security.cs.disable-library-validation` if needed), then `xcrun notarytool submit … --wait` and `xcrun stapler staple`. Recipients then open it with a normal double-click.

@@ -1,24 +1,69 @@
 import Foundation
 
-/// Short, human-friendly room codes like "K7Q-M2X". No ambiguous characters (0/O, 1/I/L).
-public enum RoomCode {
-    static let alphabet = Array("ABCDEFGHJKMNPQRSTUVWXYZ23456789")
+/// Serverless connection setup. Instead of a signaling server, the two people
+/// swap two text codes over any chat app (iMessage, WhatsApp, Discord):
+///
+///   Host  -> "invite code"   (contains the host's SDP offer + ICE candidates)
+///   Guest -> "response code" (contains the guest's SDP answer + ICE candidates)
+///
+/// Codes are zlib-compressed JSON, base64url encoded, with a short prefix so a
+/// pasted code can be recognized and validated.
+public struct InviteCode: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable { case invite, response }
 
-    public static func generate() -> String {
-        var rng = SystemRandomNumberGenerator()
-        let chars = (0..<6).map { _ in alphabet.randomElement(using: &rng)! }
-        return String(chars[0..<3]) + "-" + String(chars[3..<6])
+    public var kind: Kind
+    public var sdp: String
+    public var name: String
+    public var version: Int = 1
+
+    public init(kind: Kind, sdp: String, name: String) {
+        self.kind = kind
+        self.sdp = sdp
+        self.name = name
     }
 
-    /// Normalizes user input ("k7q m2x", "K7QM2X") to canonical form, or nil if invalid.
-    public static func normalize(_ input: String) -> String? {
-        let cleaned = input.uppercased().filter { alphabet.contains($0) }
-        guard cleaned.count == 6 else { return nil }
-        return String(cleaned.prefix(3)) + "-" + String(cleaned.suffix(3))
+    static let invitePrefix = "LCI1-"
+    static let responsePrefix = "LCR1-"
+
+    public func encoded() throws -> String {
+        let json = try JSONEncoder().encode(self)
+        let compressed = try (json as NSData).compressed(using: .zlib) as Data
+        let b64 = compressed.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return (kind == .invite ? Self.invitePrefix : Self.responsePrefix) + b64
     }
 
-    /// Shareable deep link, e.g. logiccollab://join/K7Q-M2X
-    public static func joinURL(for code: String) -> URL? {
-        URL(string: "logiccollab://join/\(code)")
+    public static func decode(_ text: String) throws -> InviteCode {
+        // Chat apps love to add whitespace, line breaks and smart punctuation.
+        let cleaned = text.components(separatedBy: .whitespacesAndNewlines).joined()
+        let body: String
+        if cleaned.hasPrefix(invitePrefix) {
+            body = String(cleaned.dropFirst(invitePrefix.count))
+        } else if cleaned.hasPrefix(responsePrefix) {
+            body = String(cleaned.dropFirst(responsePrefix.count))
+        } else {
+            throw InviteError.notACode
+        }
+        var b64 = body.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let compressed = Data(base64Encoded: b64),
+              let json = try? (compressed as NSData).decompressed(using: .zlib) as Data else {
+            throw InviteError.corrupted
+        }
+        return try JSONDecoder().decode(InviteCode.self, from: json)
+    }
+
+    public enum InviteError: LocalizedError {
+        case notACode, corrupted, wrongKind
+
+        public var errorDescription: String? {
+            switch self {
+            case .notACode: "That doesn't look like a Logic Collab code."
+            case .corrupted: "The code is incomplete or got mangled. Copy it again in full."
+            case .wrongKind: "That's the wrong kind of code for this step."
+            }
+        }
     }
 }

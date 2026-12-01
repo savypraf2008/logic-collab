@@ -10,9 +10,8 @@ DerivedData/
 .build/
 .swiftpm/
 
-# Node
-node_modules/
-signaling/.env
+# Release builds
+dist/
 
 # Secrets
 .env

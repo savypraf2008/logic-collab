@@ -1,0 +1,206 @@
+import AVFoundation
+import CollabProtocol
+import Foundation
+import os
+
+/// Guest side: plays the host's DAW audio from timestamped packets.
+///
+/// Packets are written into a ring buffer indexed by HOST sample time. The render
+/// callback reads at `guestSampleTime - offset`, so `offset` is the whole
+/// end-to-end delay (network + jitter buffer). Because the index is host time,
+/// gaps (Logic stopped, packets lost) just play as silence and never shift the
+/// timeline — which is what makes take alignment possible.
+public final class DAWAudioPlayer: @unchecked Sendable {
+    public let sampleRate: Double = 48_000
+    public let channels = 2
+
+    /// 0...1 gain applied to the DAW stream only (talkback has its own).
+    public var volume: Float {
+        get { lock.withLock { _volume } }
+        set { lock.withLock { _volume = newValue } }
+    }
+    /// Starting jitter-buffer depth; it adapts up on late packets and slowly back down.
+    public var initialLatency: Double = 0.12
+
+    public struct Stats: Sendable {
+        public var peakL: Float = 0
+        public var peakR: Float = 0
+        public var bufferMs: Double = 0
+        public var latePackets = 0
+        public var receivedPackets = 0
+    }
+    public var stats: Stats { lock.withLock { _stats } }
+
+    private let engine = AVAudioEngine()
+    private var sourceNode: AVAudioSourceNode!
+    private let lock = OSAllocatedUnfairLock()
+
+    // Ring buffer (guarded by lock)
+    private let ringFrames = 48_000 * 4
+    private let ring: UnsafeMutablePointer<Float>
+    private let stamps: UnsafeMutablePointer<Int64>
+    private var _volume: Float = 1
+    private var _stats = Stats()
+    private var offset: Int64?          // guestSample - hostSample at the speaker
+    private var newest: Int64 = .min
+    private var lastArrival: Double = 0
+    private var windowMinMargin: Int64 = .max
+    private var windowStart: Double = 0
+    private var pendingJump: Int64 = 0
+    private var slewRemaining: Int64 = 0
+    private var renderLeadFrames: Int64 = 1024
+    private var outputLatency: Double = 0
+
+    public init() {
+        ring = .allocate(capacity: ringFrames * channels)
+        ring.initialize(repeating: 0, count: ringFrames * channels)
+        stamps = .allocate(capacity: ringFrames)
+        stamps.initialize(repeating: .min, count: ringFrames)
+
+        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: AVAudioChannelCount(channels))!
+        sourceNode = AVAudioSourceNode(format: format) { [unowned self] _, timestamp, frameCount, abl in
+            self.render(timestamp: timestamp, frames: Int(frameCount), abl: abl)
+            return noErr
+        }
+        engine.attach(sourceNode)
+        engine.connect(sourceNode, to: engine.mainMixerNode, format: format)
+    }
+
+    deinit {
+        engine.stop()
+        ring.deallocate()
+        stamps.deallocate()
+    }
+
+    public func start() throws {
+        try engine.start()
+        let out = engine.outputNode
+        let lead = out.presentationLatency + Double(engine.outputNode.auAudioUnit.maximumFramesToRender) / sampleRate
+        lock.withLock {
+            outputLatency = out.presentationLatency
+            renderLeadFrames = Int64(lead * sampleRate)
+        }
+    }
+
+    public func stop() { engine.stop() }
+
+    /// Change the output device (Core Audio device ID). Restarts the engine.
+    public func setOutputDevice(_ id: AudioDeviceID) throws {
+        engine.stop()
+        try engine.outputNode.auAudioUnit.setDeviceID(id)
+        try start()
+    }
+
+    /// What the guest is hearing right now/at `guestTime`, expressed on the host clock.
+    /// Nil until audio has started arriving.
+    public func hostTime(forGuestTime guestTime: Double) -> Double? {
+        lock.withLock {
+            guard let offset else { return nil }
+            return (guestTime * sampleRate - Double(offset)) / sampleRate
+        }
+    }
+
+    // MARK: Network thread
+
+    public func receive(_ data: Data) {
+        guard let p = AudioPacket.decode(data), p.channels > 0 else { return }
+        let now = HostClock.now
+        lock.withLock {
+            let frames = p.frameCount
+            // Resample-free path assumes 48 kHz; Logic at 44.1 still captures at 48 via SCK.
+            for f in 0..<frames {
+                let abs = p.hostSampleTime + Int64(f)
+                let slot = Int(abs.mod(Int64(ringFrames)))
+                stamps[slot] = abs
+                let l = p.samples[f * p.channels]
+                let r = p.channels > 1 ? p.samples[f * p.channels + 1] : l
+                ring[slot * 2] = l
+                ring[slot * 2 + 1] = r
+            }
+            let end = p.hostSampleTime + Int64(frames)
+            newest = max(newest, end)
+            _stats.receivedPackets += 1
+            lastArrival = now
+
+            if offset == nil {
+                let guestNow = Int64((now * sampleRate).rounded()) + renderLeadFrames
+                offset = guestNow - (end - Int64(initialLatency * sampleRate))
+                windowStart = now
+            }
+            guard let offset else { return }
+
+            // How early did this packet arrive relative to when it will be read?
+            let readingNow = Int64((now * sampleRate).rounded()) + renderLeadFrames - offset
+            let margin = p.hostSampleTime - readingNow
+            if margin < 0 {
+                _stats.latePackets += 1
+                // Too late: grow the buffer immediately (one small glitch, then stable).
+                pendingJump = max(pendingJump, -margin + Int64(0.02 * sampleRate))
+            }
+            windowMinMargin = min(windowMinMargin, margin)
+
+            // Every 5 s, if even the latest packet had lots of slack, shrink slowly.
+            if now - windowStart > 5 {
+                let spare = windowMinMargin - Int64(0.03 * sampleRate)
+                if spare > Int64(0.01 * sampleRate) { slewRemaining = -spare / 2 }
+                windowMinMargin = .max
+                windowStart = now
+            }
+        }
+    }
+
+    // MARK: Audio thread
+
+    private func render(timestamp: UnsafePointer<AudioTimeStamp>, frames: Int, abl: UnsafeMutablePointer<AudioBufferList>) {
+        let buffers = UnsafeMutableAudioBufferListPointer(abl)
+        guard buffers.count >= 2,
+              let outL = buffers[0].mData?.assumingMemoryBound(to: Float.self),
+              let outR = buffers[1].mData?.assumingMemoryBound(to: Float.self) else { return }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard var off = offset else {
+            for i in 0..<frames { outL[i] = 0; outR[i] = 0 }
+            return
+        }
+        if pendingJump > 0 {
+            off += pendingJump
+            pendingJump = 0
+            slewRemaining = 0
+        } else if slewRemaining < 0 {
+            off -= 1          // skip one sample this buffer: inaudible, ~1 ms/s of catch-up
+            slewRemaining += 1
+        }
+        offset = off
+
+        let hostT = timestamp.pointee.mFlags.contains(.hostTimeValid)
+            ? HostClock.seconds(fromMachTime: timestamp.pointee.mHostTime) : HostClock.now
+        let guestSample = Int64(((hostT + outputLatency) * sampleRate).rounded())
+        let start = guestSample - off
+
+        var pl: Float = 0, pr: Float = 0
+        let gain = _volume
+        for i in 0..<frames {
+            let abs = start + Int64(i)
+            let slot = Int(abs.mod(Int64(ringFrames)))
+            if stamps[slot] == abs {
+                let l = ring[slot * 2] * gain, r = ring[slot * 2 + 1] * gain
+                outL[i] = l; outR[i] = r
+                pl = max(pl, Swift.abs(l)); pr = max(pr, Swift.abs(r))
+            } else {
+                outL[i] = 0; outR[i] = 0
+            }
+        }
+        _stats.peakL = pl
+        _stats.peakR = pr
+        _stats.bufferMs = Double(newest - start) / sampleRate * 1000
+    }
+}
+
+extension Int64 {
+    @inline(__always) func mod(_ m: Int64) -> Int64 {
+        let r = self % m
+        return r < 0 ? r + m : r
+    }
+}

@@ -1,4 +1,3 @@
-import CollabProtocol
 import SwiftUI
 
 @main
@@ -6,20 +5,19 @@ struct LogicCollabApp: App {
     @StateObject private var session = SessionViewModel()
 
     var body: some Scene {
-        WindowGroup("Logic Collab") {
+        Window("Logic Collab", id: "main") {
             LobbyView()
                 .environmentObject(session)
-                .frame(minWidth: 420, minHeight: 320)
-                .onOpenURL { url in
-                    // logiccollab://join/K7Q-M2X
-                    if url.host == "join", let code = RoomCode.normalize(url.lastPathComponent) {
-                        session.join(room: code, as: .guest)
-                    }
-                }
         }
-        .windowStyle(.hiddenTitleBar)
+        .commands {
+            CommandGroup(replacing: .help) {
+                Link("Placing takes in Logic (MTC setup)",
+                     destination: URL(string: "https://github.com/savypraf2008/logic-collab/blob/main/docs/USER_GUIDE.md#placing-takes-in-logic")!)
+                Link("User guide", destination: URL(string: "https://github.com/savypraf2008/logic-collab/blob/main/docs/USER_GUIDE.md")!)
+            }
+        }
 
-        // Floating control bar, shown once a session starts.
+        // Floating control bar, opened when a session starts.
         Window("Control Bar", id: "control-bar") {
             ControlBarView()
                 .environmentObject(session)
@@ -27,5 +25,16 @@ struct LogicCollabApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .defaultPosition(.top)
+
+        // Guest: the host's screen.
+        Window("Host Screen", id: "viewer") {
+            ViewerWindow()
+                .environmentObject(session)
+        }
+        .defaultSize(width: 1280, height: 800)
+
+        Settings {
+            SettingsView()
+        }
     }
 }

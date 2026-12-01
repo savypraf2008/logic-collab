@@ -1,12 +1,18 @@
 # Roadmap
 
-- [x] **M0 – Scaffold**: Swift package modules, XcodeGen app, signaling relay, protocol + unit tests.
-- [ ] **M1 – Signaling end to end**: host/guest join a room, exchange `peerJoined`, ICE servers delivered from relay.
-- [ ] **M2 – Screen share**: create `daw` `PeerSession`, start `ScreenAudioCapture`, pipe frames through `ScreenVideoSource`, render on guest with `RTCMTLNSVideoView`. App picker (Logic Pro vs. full display).
-- [ ] **M3 – DAW audio**: custom `RTCAudioDevice` (`DAWAudioDevice`) fed by SCK PCM through a lock-free ring buffer; verify stereo + 510 kbps in `chrome://webrtc-internals`-equivalent stats. Guest DAW volume via `RTCAudioTrack` source volume.
-- [ ] **M4 – Talkback**: `talkback` `PeerSession` with mic + webcam, mute, push-to-talk (global hotkey), voice volume.
-- [ ] **M5 – Remote control**: guest-side `NSEvent` capture over the video view → `InputEvent`; take/release/grant flow; host override; key-repeat and stuck-modifier safety (release all on revoke).
-- [ ] **M6 – Control bar polish**: audio level meters (from RTC stats `audioLevel`), device pickers (`AVCaptureDevice.DiscoverySession`, Core Audio output devices), ping display.
-- [ ] **M7 – Phase 2 stems**: local 24-bit WAV record on guest + transfer over reliable data channel into a host folder.
-- [ ] **M8 – Virtual input driver**: `AudioServerPlugIn` "Logic Collab Guest" device for live guest takes into Logic.
-- [ ] **M9 – Ship**: Developer ID signing, notarization, DMG, Sparkle auto-update.
+- [x] **M0 – Scaffold**: modules, XcodeGen app, tests.
+- [x] **M1 – Serverless connect**: copy/paste invite + response codes, STUN, optional TURN.
+- [x] **M2 – Screen share**: ScreenCaptureKit 60 FPS main display → H.264 → guest viewer window (own app excluded from capture).
+- [x] **M3 – DAW audio**: lossless PCM24/16 over unreliable data channel, host-clock timestamps, adaptive jitter buffer, guest DAW volume + meters.
+- [x] **M4 – Talkback**: mic both ways with echo cancellation, mute, push-to-talk, voice volume.
+- [x] **M5 – Remote control**: mouse/scroll/keys incl. shortcuts, request/grant/release, host override, stuck-modifier release.
+- [x] **M6 – Remote takes**: guest-side 24-bit WAV recording from any interface, reliable transfer, MTC-based BWF placement in Logic.
+- [x] **M7 – Free distribution**: universal ad-hoc signed zip + recipient instructions.
+- [ ] **Field test** with a remote partner: tune jitter buffer defaults and the placement offset; collect real RTT/bandwidth numbers.
+- [ ] Share a single window (Logic only) instead of the whole display; multi-display picker.
+- [ ] Webcam video (both ways).
+- [ ] Output-device picker for the guest; separate monitor mix.
+- [ ] Clock-drift correction for long takes (resample guest take to the host-clock rate).
+- [ ] Reconnect without new codes (ICE restart over the control channel).
+- [ ] Optional compressed DAW mode (AAC/Opus) for slow links.
+- [ ] Live guest input straight into Logic via a virtual audio device (see `Drivers/`).

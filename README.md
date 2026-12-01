@@ -1,55 +1,39 @@
 # Logic Collab
 
-Free, lightweight, peer-to-peer music collaboration for macOS. One Mac hosts the DAW (e.g. Logic Pro); a collaborator anywhere on the internet sees the screen at 60 FPS, hears the stereo mix at full quality, talks back over a separate voice/video channel, and can take turns driving the mouse and keyboard.
+Free, peer-to-peer music collaboration for Logic Pro on macOS. The host shares their Logic screen and **lossless** DAW audio; a collaborator anywhere (India, Australia, next door) listens, talks back, can drive the host's Mac, and **records takes in full quality on their own Mac that land in the right spot on the host's Logic timeline**.
 
-**Status:** M0 scaffold — modules compile, protocol is tested, app shell + signaling relay run. See [docs/ROADMAP.md](docs/ROADMAP.md).
+No servers, no accounts, no subscriptions: two people swap a pair of text codes over any chat app and connect directly.
 
-## Stack
+## Get it
 
-Native **Swift / SwiftUI** + **ScreenCaptureKit** + **Google libwebrtc** (prebuilt XCFramework via SwiftPM) + **CoreGraphics `CGEvent`**, with a ~80-line **Node `ws`** signaling relay. Why not Electron: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- **Using it**: get `LogicCollab-x.y.z.zip` from whoever builds it and follow `READ ME FIRST.txt` inside. Full guide: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+- **Building it**: `brew install xcodegen && ./scripts/bootstrap.sh`, then `./scripts/package.sh` to make the shareable zip. See [docs/SETUP.md](docs/SETUP.md).
 
-## Quick start
+## What works
 
-```bash
-brew install xcodegen node
-./scripts/bootstrap.sh
-cd signaling && npm start     # terminal 1
-open LogicCollab.xcodeproj    # run the LogicCollab scheme
-```
+| | |
+|---|---|
+| Connect | Copy/paste invite + response codes (no server), STUN, optional TURN |
+| Screen | ScreenCaptureKit 60 FPS → H.264, guest viewer window |
+| DAW audio | Lossless 24-bit (or 16-bit) PCM, adaptive jitter buffer, separate DAW/voice volume |
+| Talkback | Mic both ways with echo cancellation, mute, push-to-talk |
+| Remote control | Mouse, scroll, keyboard + shortcuts; request/grant; host's mouse instantly takes over |
+| Remote takes | Guest records 24-bit WAV from their interface → auto-sent to host → BWF-stamped from Logic's MTC for *Move to Recorded Position* |
+| Distribution | Universal (Apple Silicon + Intel) ad-hoc signed zip, ~13 MB |
 
-Full details, permissions, TURN and notarization: [docs/SETUP.md](docs/SETUP.md).
+How it works, including why takes line up despite 300 ms of latency: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Layout
 
 ```
-Logic_Collab/
-├── project.yml                  # XcodeGen spec → LogicCollab.xcodeproj (generated, git-ignored)
-├── App/
-│   └── Sources/
-│       ├── LogicCollabApp.swift     # @main, lobby window + floating control bar window
-│       ├── SessionViewModel.swift   # session state, signaling, control handoff
-│       ├── LobbyView.swift          # host / join by room code
-│       └── ControlBarView.swift     # status, ping, mic/cam, control lock, DAW/voice volume
-├── Packages/CollabKit/          # Swift package — all real logic lives here, testable with `swift test`
-│   ├── Sources/
-│   │   ├── CollabProtocol/      # Codable signaling + control messages, room codes, Opus SDP munging
-│   │   ├── HostCapture/         # ScreenCaptureKit 60 FPS video + 48 kHz stereo system audio
-│   │   ├── RemoteInput/         # CGEvent injector, Accessibility permission, host-override event tap
-│   │   └── Transport/           # WebRTC factories, PeerSession, screen video source, signaling client
-│   └── Tests/
-├── signaling/                   # Node WebSocket room relay (SDP/ICE only, no media)
-├── Drivers/                     # Phase 2: virtual input HAL plug-in
-├── scripts/bootstrap.sh
-└── docs/                        # ARCHITECTURE, SETUP, ROADMAP
+App/Sources/                 SwiftUI app: lobby/invite flow, session dashboard, control bar, viewer, settings
+Packages/CollabKit/
+  CollabProtocol/            messages, invite codes, audio packets, BWF writer, MTC decoder, host clock
+  HostCapture/               ScreenCaptureKit video + system audio
+  DAWAudio/                  DAW audio sender/player, take recorder, device list, MTC listener
+  RemoteInput/               CGEvent injection, Accessibility, host-override tap
+  Transport/                 WebRTC peer connection, data channels, screen video source
+  Tests/                     unit tests + full host↔guest loopback over real WebRTC
+scripts/                     bootstrap.sh, package.sh
+docs/                        USER_GUIDE, ARCHITECTURE, SETUP, ROADMAP, RECIPIENT_README
 ```
-
-## Feature map
-
-| Feature | Where |
-|---|---|
-| P2P over the internet (STUN/TURN, room code / `logiccollab://join/CODE` link) | `Transport/`, `signaling/`, `CollabProtocol/RoomCode.swift` |
-| Stereo DAW audio, AEC/AGC/NS off, 510 kbps Opus | `HostCapture/`, `Transport/WebRTCFactory.swift`, `CollabProtocol/SDPMunger.swift` |
-| Separate talkback voice/video, mute, push-to-talk | `Transport/PeerSession.swift` (`talkback` channel), `ControlBarView` |
-| 60 FPS screen share (display or Logic Pro only) | `HostCapture/ScreenAudioCapture.swift`, `Transport/ScreenVideoSource.swift` |
-| Remote mouse/keyboard with take/release + host override | `RemoteInput/`, `SessionViewModel` |
-| Guest audio → host recording (phase 2) | `Drivers/`, roadmap M7–M8 |

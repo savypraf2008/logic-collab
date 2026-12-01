@@ -9,6 +9,7 @@ let package = Package(
         .library(name: "HostCapture", targets: ["HostCapture"]),
         .library(name: "RemoteInput", targets: ["RemoteInput"]),
         .library(name: "Transport", targets: ["Transport"]),
+        .library(name: "DAWAudio", targets: ["DAWAudio"]),
     ],
     dependencies: [
         // Prebuilt Google libwebrtc XCFramework (arm64 + x86_64 macOS slices).
@@ -24,12 +25,17 @@ let package = Package(
         // CoreGraphics CGEvent injection, Accessibility permission, host-override monitor.
         .target(name: "RemoteInput", dependencies: ["CollabProtocol"]),
 
-        // WebRTC peer connections, tracks, data channels, signaling client.
+        // DAW audio stream (host sender / guest player), lossless take recorder,
+        // Core Audio device list, Logic MTC listener.
+        .target(name: "DAWAudio", dependencies: ["CollabProtocol"]),
+
+        // WebRTC peer connection: screen video, talkback, data channels, invite codes.
         .target(name: "Transport", dependencies: [
             "CollabProtocol",
             .product(name: "WebRTC", package: "WebRTC"),
         ]),
 
-        .testTarget(name: "CollabProtocolTests", dependencies: ["CollabProtocol", "RemoteInput"]),
+        .testTarget(name: "CollabProtocolTests", dependencies: ["CollabProtocol", "RemoteInput", "DAWAudio"]),
+        .testTarget(name: "TransportTests", dependencies: ["Transport", "DAWAudio", "CollabProtocol"]),
     ]
 )

@@ -2,30 +2,8 @@ import Foundation
 
 /// Which side of the session this app instance is.
 public enum PeerRole: String, Codable, Sendable {
-    case host   // runs the DAW, shares screen + DAW audio, receives input
-    case guest  // views, listens, talks, optionally controls
-}
-
-// MARK: - Signaling (WebSocket, JSON)
-
-/// Messages exchanged with the signaling server. The server only relays these
-/// between the two peers in a room; media never touches it.
-public enum SignalMessage: Codable, Sendable, Equatable {
-    case join(room: String, role: PeerRole)
-    case peerJoined(role: PeerRole)
-    case peerLeft
-    case offer(sdp: String, channel: MediaChannel)
-    case answer(sdp: String, channel: MediaChannel)
-    case candidate(sdp: String, sdpMLineIndex: Int32, sdpMid: String?, channel: MediaChannel)
-    case iceServers([IceServerConfig])
-    case error(String)
-}
-
-/// We run two independent peer connections so the DAW stream and the talkback
-/// stream can use different audio processing (see docs/ARCHITECTURE.md).
-public enum MediaChannel: String, Codable, Sendable {
-    case daw       // host screen video + raw stereo DAW audio + control data channel
-    case talkback  // mic (AEC/NS/AGC on) + optional webcam, both directions
+    case host   // runs the DAW, shares screen + DAW audio, receives input, collects takes
+    case guest  // views, listens, talks, optionally controls, records takes
 }
 
 public struct IceServerConfig: Codable, Sendable, Equatable {
@@ -45,18 +23,68 @@ public struct IceServerConfig: Codable, Sendable, Equatable {
     ])
 }
 
-// MARK: - Control data channel (WebRTC, binary-safe JSON)
+// MARK: - Data channels
 
-/// Sent over the ordered, reliable "control" data channel on the DAW connection.
+/// Labels of the data channels on the single peer connection.
+public enum DataChannelLabel: String, Sendable {
+    /// Reliable + ordered: control handoff, input events, take commands.
+    case control
+    /// Unreliable + unordered: DAW audio packets (`AudioPacket`). Late audio is useless audio.
+    case dawAudio = "daw-audio"
+    /// Reliable + ordered: take file transfer (`FileChunk` frames).
+    case files
+}
+
+/// Sent over the `control` data channel.
 public enum ControlMessage: Codable, Sendable, Equatable {
+    case hello(role: PeerRole, appVersion: String)
+
+    // Remote control handoff
     case requestControl
     case grantControl
     case releaseControl
     case revokeControl(reason: RevokeReason)
     case input(InputEvent)
+
+    // Stream info (host -> guest)
+    case streamInfo(width: Int, height: Int)
+
+    // Remote takes. Either side may start/stop; the guest records.
+    case takeStart(id: String)
+    case takeStop(id: String)
+    /// Guest -> host, before the file bytes go over the `files` channel.
+    case takeOffer(TakeMetadata)
+    case takeReceived(id: String, savedAs: String)
+    case takeFailed(id: String, reason: String)
+
     case ping(id: UInt32, sentAt: Double)
     case pong(id: UInt32, sentAt: Double)
-    case streamInfo(width: Int, height: Int, fps: Int)
+}
+
+/// Everything the host needs to place a guest take on the Logic timeline.
+public struct TakeMetadata: Codable, Sendable, Equatable {
+    public var id: String
+    public var byteCount: Int
+    public var sampleRate: Double
+    public var channels: Int
+    public var frameCount: Int64
+    /// The moment the guest's first recorded sample was played, expressed in the
+    /// HOST's clock (seconds of host uptime) via the DAW audio stream timestamps.
+    /// In other words: "what part of the host's DAW output the guest was hearing".
+    /// Nil if the guest wasn't receiving DAW audio when recording started.
+    public var hostTimeAtFirstSample: Double?
+    public var guestName: String
+
+    public init(id: String, byteCount: Int, sampleRate: Double, channels: Int, frameCount: Int64,
+                hostTimeAtFirstSample: Double?, guestName: String) {
+        self.id = id
+        self.byteCount = byteCount
+        self.sampleRate = sampleRate
+        self.channels = channels
+        self.frameCount = frameCount
+        self.hostTimeAtFirstSample = hostTimeAtFirstSample
+        self.guestName = guestName
+    }
 }
 
 public enum RevokeReason: String, Codable, Sendable {
@@ -66,7 +94,7 @@ public enum RevokeReason: String, Codable, Sendable {
 }
 
 /// Input from the Guest. Coordinates are normalized 0...1 relative to the
-/// shared content rect, so they're independent of the Guest's window size.
+/// shared display, so they're independent of the Guest's window size.
 public enum InputEvent: Codable, Sendable, Equatable {
     case mouseMove(x: Double, y: Double)
     case mouseDown(x: Double, y: Double, button: MouseButton, clickCount: Int, modifiers: KeyModifiers)

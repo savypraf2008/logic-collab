@@ -1,77 +1,63 @@
 # Architecture
 
-## Stack decision: native Swift, not Electron
+## Constraints
 
-| Concern | Native Swift + ScreenCaptureKit + libwebrtc | Electron + Node/C++ addons |
-|---|---|---|
-| Screen capture | `SCStream` → IOSurface-backed NV12 `CVPixelBuffer` → VideoToolbox H.264 encoder. Zero copies, GPU path end to end. | Chromium's `desktopCapturer` (also SCK underneath now), but frames cross into a renderer; app-window filtering and 60 FPS tuning are limited. |
-| DAW audio | SCK delivers float32 48 kHz stereo on the same clock as video. Fed straight into our own audio device module. | `getDisplayMedia` audio on macOS is limited; usually means a native addon + IPC anyway. |
-| Audio processing control | Full control: separate peer connection factory with AEC/AGC/NS off, SDP munging for 510 kbps stereo Opus. | Constraints work, but the ADM is shared with Chromium's voice path. |
-| Remote input | `CGEvent` posted in-process, event tap for host override. | Needs a native addon (e.g. nut.js / robotjs) + Accessibility on the Electron helper binaries (TCC attributes to the wrong process often). |
-| Bundle size / RAM | ~25 MB app (WebRTC.xcframework is most of it), ~80–150 MB RAM. | 200+ MB app, 300–500 MB RAM — bad next to Logic Pro. |
-| Packaging | One `.app`, Developer ID + notarization, universal binary. | Same requirements, plus multiple helper apps to sign and grant permissions to. |
+- **$0 to run and distribute.** No servers, no Apple Developer membership, no paid relays.
+- Partners are intercontinental (e.g. US ↔ India / Australia): 150–350 ms round trips, so playing in real-time sync is impossible. The design goal is **monitoring + lossless recording with correct placement**, not jamming.
 
-**Verdict:** native Swift/SwiftUI. Lowest latency, lowest CPU next to a running DAW, and every macOS permission (Screen Recording, Accessibility, Microphone) belongs to one binary.
+## Stack: native Swift
 
-## Process & data flow
+ScreenCaptureKit → IOSurface frames → VideoToolbox H.264 (zero copy). One small binary (13 MB universal zip) with all macOS permissions belonging to it. Electron would add 200+ MB, more RAM next to Logic, and permissions split across helper processes. See git history for the full comparison.
+
+## One peer connection, everything on it
 
 ```
-                       ┌──────────────── Signaling (WebSocket, JSON) ────────────────┐
-                       │      only SDP + ICE candidates; tiny Node relay            │
-                       ▼                                                            ▼
-┌──────────────── HOST Mac ────────────────┐                  ┌──────────────── GUEST Mac ───────────────┐
-│ Logic Pro                                │                  │                                          │
-│   │ screen + system audio                │                  │                                          │
-│   ▼                                      │  PeerConnection  │                                          │
-│ ScreenCaptureKit ─► ScreenVideoSource ───┼═══ "daw" ═══════►│ RTCMTLNSVideoView (screen)               │
-│        └─────────► DAW audio (raw ADM) ──┼═══  H.264 60fps  │ DAW audio  ─► volume slider              │
-│                                          │     Opus 510k st │                                          │
-│ InputInjector (CGEvent) ◄── control DC ◄─┼═══  data chan ◄══│ mouse/keyboard capture over video view   │
-│ HostOverrideMonitor (event tap)          │                  │                                          │
-│                                          │  PeerConnection  │                                          │
-│ Mic (AEC/NS/AGC) + webcam ◄─────────────►┼═══ "talkback" ══►│ Mic + webcam ─► voice volume slider       │
-└──────────────────────────────────────────┘                  └──────────────────────────────────────────┘
+HOST Mac                                                      GUEST Mac
+─────────────────────────────────                             ─────────────────────────────────
+Logic Pro
+  │ screen + system audio
+ScreenCaptureKit ──► screen video track ═══ H.264 RTP ═══════► RTCMTLNSVideoView (viewer window)
+   (excludes our own app)
+               └──► DAWAudioSender ════ "daw-audio" data ch ══► DAWAudioPlayer (jitter buffer, host-time ring)
+                     PCM24/16, host-clock timestamps                │
+InputInjector (CGEvent) ◄════════ "control" data ch ═══════════ InputCaptureView (mouse/keys)
+HostOverrideMonitor (event tap)                                    │
+Mic ◄═════════════════════ talkback audio track (AEC/NS/AGC) ═════► Mic
+TakeInbox ◄══════════════ "files" data ch (reliable) ══════════ TakeRecorder (24-bit WAV, native rate)
+  └─ MTCListener (Logic MTC via IAC) → BWF timestamp
 ```
 
-### Why two peer connections
+### Serverless connection
 
-libwebrtc binds one **audio device module (ADM)** per `RTCPeerConnectionFactory`, and voice processing (echo cancellation, AGC, noise suppression) lives in the ADM's capture path. Putting the DAW mix and the mic through the same ADM means either the music gets pumped by AGC/NS, or the voice gets no echo cancellation. So:
+Instead of a signaling server, each side waits for ICE gathering to finish and exports its complete SDP (with candidates) as a compressed text code (`InviteCode`: zlib + base64url, ~1.8 KB). Users swap two codes over any chat app. STUN (public Google/Cloudflare servers) handles typical home NATs; an optional user-supplied TURN server handles strict ones.
 
-- **`daw` connection** — factory with a custom ADM (`DAWAudioDevice`, milestone M3) that pulls PCM from ScreenCaptureKit, processing disabled. Carries screen video and the control data channel. Host → Guest only (except control).
-- **`talkback` connection** — default ADM, full voice processing. Bidirectional mic + optional webcam.
+### Why DAW audio uses a data channel instead of a WebRTC audio track
 
-Both share the same signaling socket and ICE servers; messages are tagged with `MediaChannel`.
+The macOS build of libwebrtc doesn't expose a custom audio-device API, so a WebRTC audio track can only carry the mic, through voice processing and Opus. Sending DAW audio as **raw PCM on an unordered, zero-retransmit data channel** gives:
 
-### Audio quality
+- **Lossless audio**: 24-bit PCM ≈ 2.3 Mbit/s or 16-bit ≈ 1.5 Mbit/s. No codec, no AGC/NS/AEC.
+- **Our own timestamps**, which take alignment depends on.
+- Packets ≤ ~1 KB (160 frames) so each fits in one SCTP chunk; a lost packet is 3.3 ms of silence, not a stall.
 
-- Capture: SCK at 48 kHz / float32 / stereo — no resampling before Opus.
-- Codec: Opus forced to `stereo=1; maxaveragebitrate=510000; usedtx=0; cbr=1; ptime=10` by `SDPMunger`. At 510 kbps Opus is transparent for mixed music in blind tests; it's the highest-quality option libwebrtc's audio pipeline supports.
-- **Lossless mode (later):** for true bit-exact monitoring, send 24-bit PCM (≈2.3 Mbps) or FLAC frames over an unordered, `maxRetransmits: 0` data channel with our own jitter buffer and `AVAudioEngine` playback. Costs bandwidth and some latency; keep Opus as the default.
+Talkback stays on a normal WebRTC audio track so voices get echo cancellation.
 
-### Latency budget (target ≈ 60–120 ms glass-to-ear, same region)
+### Host-clock timeline (the key idea)
 
-| Stage | Typical |
-|---|---|
-| SCK capture interval @ 60 fps | ≤ 16 ms |
-| H.264 HW encode (VideoToolbox) | 3–8 ms |
-| Network (one way, same continent) | 15–50 ms |
-| WebRTC jitter buffer | 20–60 ms (adaptive) |
-| Decode + present | 5–10 ms |
+ScreenCaptureKit, Core Audio and CoreMIDI all timestamp with the same Mach host clock.
 
-Audio runs on 10 ms Opus frames with the jitter buffer as the dominant term.
+1. **Host**: every DAW audio packet carries the host-clock time of its first sample (`DAWAudioSender` keeps it sample-continuous despite timestamp jitter).
+2. **Guest**: `DAWAudioPlayer` writes packets into a ring buffer indexed by *host* sample time and renders at `guestTime − offset`. Gaps (Logic stopped, packet loss) are silence and never shift the timeline. The offset grows on late packets and shrinks slowly when there's spare buffer, to handle network jitter and clock drift.
+3. **Guest records**: `TakeRecorder` stamps the first mic sample with the host time of the DAW audio audible at that instant (input/output latencies included).
+4. **Host places**: `MTCListener` decodes Logic's MIDI Time Code from the IAC bus and maps host time to Logic's SMPTE position (extrapolating back if the guest hit record before Logic played). That becomes the WAV's BWF `TimeReference`, which Logic uses for *Move to Recorded Position*.
+
+Network latency cancels out: the take is aligned to what the guest *heard*, wherever it was in the network pipe.
+
+**Known limits**: residual error of a few ms from reported device latencies and MTC quarter-frame resolution (adjustable offset in Settings). The guest's interface clock isn't resampled to the host's, which adds ~1 ms of drift per minute at 20 ppm.
 
 ### Remote control
 
-- Guest captures `NSEvent`s over the remote video view and sends `InputEvent`s with **normalized 0…1 coordinates** plus virtual key codes and modifiers over the reliable, ordered `control` data channel.
-- Host `InputInjector` maps them onto the shared display/window rect and posts `CGEvent`s at `.cghidEventTap`, stamped with a marker in `eventSourceUserData`.
-- `HostOverrideMonitor` is a listen-only `CGEventTap`. Any unmarked (i.e. physical) host input above a small movement threshold immediately revokes guest control.
-- Both need the **Accessibility** permission, and the app **cannot be sandboxed** (sandboxed apps can't post events into other apps). That rules out the Mac App Store; distribute via Developer ID + notarization (free to download, $99/yr Apple Developer membership for signing).
+Guest sends normalized (0…1) coordinates + virtual key codes + modifiers over the reliable `control` channel. Host maps them to the main display and posts `CGEvent`s marked with a sentinel in `eventSourceUserData`. A listen-only event tap revokes control on any *unmarked* host input. Requires Accessibility and **no App Sandbox**, so no Mac App Store.
 
-### Phase 2: guest audio into the host's Logic
+## Distribution without paying Apple
 
-Two options, both in `Drivers/`:
-
-1. **Virtual input device** — a Core Audio `AudioServerPlugIn` (HAL driver, same mechanism as BlackHole) named "Logic Collab Guest". The app writes the guest's received audio into it; in Logic you set an audio track's input to that device. Real-time, but subject to network latency (fine for overdubs if you nudge the region).
-2. **Local lossless record + transfer** — guest records 24-bit WAV locally against the host's transport, then the file goes over a reliable data channel into a shared folder on the host. Sample-accurate, not real-time.
-
-Option 2 is simpler and higher quality; do it first.
+Ad-hoc signed universal build (`scripts/package.sh`) with hardened runtime off. Recipients approve once via *Privacy & Security ▸ Open Anyway*. Costs: TCC permissions reset on every new build, and each Mac shows a firewall prompt that must be allowed. Upgrading later to Developer ID + notarization ($99/yr) removes all of that with no code changes.

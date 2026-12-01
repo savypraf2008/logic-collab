@@ -65,9 +65,11 @@ public final class ScreenAudioCapture: NSObject, @unchecked Sendable {
             guard let display = content.displays.first(where: { $0.displayID == id }) ?? content.displays.first else {
                 throw CaptureError.targetNotFound
             }
-            // Exclude our own control bar so the guest doesn't see it.
-            let ownWindows = content.windows.filter { $0.owningApplication?.bundleIdentifier == Bundle.main.bundleIdentifier }
-            filter = SCContentFilter(display: display, excludingWindows: ownWindows)
+            // Exclude every instance of this app (video AND audio): the guest doesn't
+            // see our windows, and when testing two instances on one Mac the guest's
+            // playback isn't captured again (no feedback loop / hall of mirrors).
+            let ownApps = content.applications.filter { $0.bundleIdentifier == Bundle.main.bundleIdentifier }
+            filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
             sourceSize = CGSize(width: display.width, height: display.height)
 
         case .application(let bundleID):
