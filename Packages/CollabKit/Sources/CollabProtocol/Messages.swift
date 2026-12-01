@@ -78,6 +78,12 @@ public enum ControlMessage: Codable, Sendable, Equatable {
 
     /// Host -> guests: who's in the session (slot 0 = host).
     case roster([RosterEntry])
+    /// Webcam on/off (so the other side can show a placeholder).
+    case camera(on: Bool)
+    /// Host -> guests: the host's "studio sync" monitor delay, so a guest's
+    /// display can explain what the host hears.
+    case syncMonitor(enabled: Bool, delayMs: Int?)
+
     /// Host -> guest: start/stop sending your voice for relay to other guests.
     case voiceRelay(enabled: Bool)
 

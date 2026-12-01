@@ -1,4 +1,5 @@
 import CollabProtocol
+import CoreMedia
 import CoreVideo
 @testable import DAWAudio
 @testable import Transport
@@ -16,6 +17,8 @@ final class LoopbackTests: XCTestCase {
         var audio: [Data] = []
         var file = Data()
         var video: RTCVideoTrack?
+        var camera: RTCVideoTrack?
+        func peerSession(_ s: PeerSession, didReceiveRemoteCamera track: RTCVideoTrack) { camera = track }
         let lock = NSLock()
 
         func peerSession(_ s: PeerSession, didChangeState state: PeerSession.State) { states.append(state) }
@@ -30,10 +33,15 @@ final class LoopbackTests: XCTestCase {
         func peerSession(_ s: PeerSession, didReceiveVoice d: Data) { onVoiceForward?(d) }
     }
 
-    func waitUntil(_ timeout: Double = 15, _ condition: @escaping () -> Bool) async throws {
+    struct TimeoutError: Error, CustomStringConvertible {
+        let line: UInt
+        var description: String { "timed out waiting (line \(line))" }
+    }
+
+    func waitUntil(_ timeout: Double = 15, line: UInt = #line, _ condition: @escaping () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !(await MainActor.run { condition() }) {
-            if Date() > deadline { throw XCTSkip("timed out") }
+            if Date() > deadline { throw TimeoutError(line: line) }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
     }
@@ -241,5 +249,77 @@ extension LoopbackTests {
         XCTAssertNotNil(AudioPacket.decode(first.dropFirst()))
         print("2 guests: DAW \(guestEv.map { $0.audio.count }) packets, relayed voice \(voices.count) packets")
         (hosts + guests).forEach { $0.close() }
+    }
+}
+
+/// Counts frames a track delivers (stands in for a video view).
+final class FrameCounter: NSObject, RTCVideoRenderer {
+    private let lock = NSLock()
+    private var n = 0
+    var lastWidth: Int32 = 0
+    var count: Int { lock.withLock { n } }
+    func setSize(_ size: CGSize) {}
+    func renderFrame(_ frame: RTCVideoFrame?) {
+        lock.withLock { n += 1; lastWidth = frame?.width ?? 0 }
+    }
+}
+
+extension LoopbackTests {
+    /// Screen (host->guest) + webcams both ways on one connection; each side must
+    /// get the other's camera on the camera callback, with real frames.
+    func testTwoWayCameraAlongsideScreen() async throws {
+        let options = RTCPeerConnectionFactoryOptions()
+        options.ignoreLoopbackNetworkAdapter = false
+        options.ignoreEthernetNetworkAdapter = true
+        options.ignoreWiFiNetworkAdapter = true
+        options.ignoreVPNNetworkAdapter = true
+        options.ignoreCellularNetworkAdapter = true
+        PeerSession.factory.setOptions(options)
+
+        func source(_ w: Int, _ h: Int) -> (ScreenVideoSource, CVPixelBuffer) {
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                                [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
+            return (ScreenVideoSource(factory: PeerSession.factory, trackID: "src\(w)"), pb!)
+        }
+        let (screen, screenPB) = source(1280, 800)
+        let (hostCam, hostCamPB) = source(640, 480)
+        let (guestCam, guestCamPB) = source(320, 240)
+
+        let host = PeerSession(role: .host, iceServers: []), guest = PeerSession(role: .guest, iceServers: [])
+        let he = Recorder(), ge = Recorder()
+        host.delegate = he; guest.delegate = ge
+        host.addScreenTrack(screen.track)
+        host.addCameraSlot(track: hostCam.track)
+        let invite = try await host.createInvite(name: "Host")
+        XCTAssertNotNil(try InviteCode.decode(invite).cameraMid)
+        let (resp, _) = try await guest.acceptInvite(invite, name: "Guest")
+        guest.setCameraTrack(guestCam.track)
+        _ = try await host.acceptResponse(resp)
+        try await waitUntil { he.states.contains(.connected) && ge.states.contains(.connected) }
+
+        let pumping = Task {
+            for i in 0..<90 {
+                let t = CMTime(value: CMTimeValue(i), timescale: 30)
+                screen.push(screenPB, timestamp: t); hostCam.push(hostCamPB, timestamp: t); guestCam.push(guestCamPB, timestamp: t)
+                try? await Task.sleep(nanoseconds: 33_000_000)
+            }
+        }
+        do {
+            try await waitUntil(5) { ge.camera != nil && ge.video != nil && he.camera != nil }
+        } catch {
+            XCTFail("tracks: guest camera \(ge.camera != nil), guest screen \(ge.video != nil), host camera \(he.camera != nil)")
+            throw error
+        }
+        let guestSeesScreen = FrameCounter(), guestSeesHostCam = FrameCounter(), hostSeesGuestCam = FrameCounter()
+        await MainActor.run {
+            ge.video?.add(guestSeesScreen); ge.camera?.add(guestSeesHostCam); he.camera?.add(hostSeesGuestCam)
+        }
+        try await waitUntil(8) { guestSeesScreen.count > 5 && guestSeesHostCam.count > 5 && hostSeesGuestCam.count > 5 }
+        pumping.cancel()
+        print("frames: guest<-screen \(guestSeesScreen.count) (\(guestSeesScreen.lastWidth)w), guest<-hostcam \(guestSeesHostCam.count) (\(guestSeesHostCam.lastWidth)w), host<-guestcam \(hostSeesGuestCam.count) (\(hostSeesGuestCam.lastWidth)w)")
+        XCTAssertEqual(guestSeesHostCam.lastWidth, 640, "camera callback carries the camera, not the screen")
+        XCTAssertEqual(hostSeesGuestCam.lastWidth, 320)
+        host.close(); guest.close()
     }
 }

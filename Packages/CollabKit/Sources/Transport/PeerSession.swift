@@ -5,6 +5,8 @@ import WebRTC
 public protocol PeerSessionDelegate: AnyObject {
     func peerSession(_ session: PeerSession, didChangeState state: PeerSession.State)
     func peerSession(_ session: PeerSession, didReceiveRemoteVideo track: RTCVideoTrack)
+    /// The other person's webcam (separate from the screen share).
+    func peerSession(_ session: PeerSession, didReceiveRemoteCamera track: RTCVideoTrack)
     func peerSession(_ session: PeerSession, didReceiveRemoteAudio track: RTCAudioTrack)
     func peerSession(_ session: PeerSession, didReceiveControl message: ControlMessage)
     /// Called on a WebRTC thread — keep it fast.
@@ -40,6 +42,8 @@ public final class PeerSession: NSObject {
     public private(set) var remoteVoiceTrack: RTCAudioTrack?
 
     let pc: RTCPeerConnection
+    private var cameraTransceiver: RTCRtpTransceiver?
+    public private(set) var cameraMid: String?
     private var channels: [DataChannelLabel: RTCDataChannel] = [:]
     private var statsTimer: Timer?
     private var gatheringContinuation: CheckedContinuation<Void, Never>?
@@ -99,6 +103,33 @@ public final class PeerSession: NSObject {
         transceiver.sender.parameters = params
     }
 
+    /// Host: reserve a two-way webcam slot before `createInvite` (the camera can
+    /// be switched on later without renegotiating).
+    public func addCameraSlot(track: RTCVideoTrack? = nil) {
+        let initDict = RTCRtpTransceiverInit()
+        initDict.direction = .sendRecv
+        initDict.streamIds = ["camera"]
+        cameraTransceiver = track.flatMap { pc.addTransceiver(with: $0, init: initDict) }
+            ?? pc.addTransceiver(of: .video, init: initDict)
+        limitCamera()
+    }
+
+    /// Start/stop sending my webcam (nil = stop). No renegotiation needed.
+    public func setCameraTrack(_ track: RTCVideoTrack?) {
+        cameraTransceiver?.sender.track = track
+        limitCamera()
+    }
+
+    private func limitCamera() {
+        guard let sender = cameraTransceiver?.sender else { return }
+        let params = sender.parameters
+        for enc in params.encodings {
+            enc.maxBitrateBps = NSNumber(value: 900_000)  // face cam: keep bandwidth for audio + screen
+            enc.maxFramerate = 30
+        }
+        sender.parameters = params
+    }
+
     /// Guest: make sure the offer/answer has a receive slot for video.
     public func addVideoReceiver() {
         let initDict = RTCRtpTransceiverInit()
@@ -138,14 +169,25 @@ public final class PeerSession: NSObject {
         try await pc.setLocalDescription(offer)
         await waitForGathering()
         state = .waitingForResponse
-        return try InviteCode(kind: .invite, sdp: pc.localDescription?.sdp ?? offer.sdp, name: name).encoded()
+        cameraMid = cameraTransceiver?.mid
+        return try InviteCode(kind: .invite, sdp: pc.localDescription?.sdp ?? offer.sdp, name: name,
+                              cameraMid: cameraMid).encoded()
     }
 
     /// Guest step: takes the host's invite, returns the response code to send back.
     public func acceptInvite(_ code: String, name: String) async throws -> (response: String, hostName: String) {
         let invite = try InviteCode.decode(code)
         guard invite.kind == .invite else { throw InviteCode.InviteError.wrongKind }
+        // Known before applying the offer: the remote-track callbacks fire inside it.
+        cameraMid = invite.cameraMid
         try await pc.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: invite.sdp))
+        if let mid = invite.cameraMid, let t = pc.transceivers.first(where: { $0.mid == mid }) {
+            // Answer the host's webcam slot as two-way so mine can go back.
+            cameraTransceiver = t
+            var dirError: NSError?
+            t.setDirection(.sendRecv, error: &dirError)
+            limitCamera()
+        }
         let answer = try await pc.answer(for: Self.noConstraints)
         try await pc.setLocalDescription(answer)
         await waitForGathering()
@@ -290,8 +332,11 @@ extension PeerSession: RTCPeerConnectionDelegate {
     @objc(peerConnection:didStartReceivingOnTransceiver:)
     public func peerConnection(_ pc: RTCPeerConnection, didStartReceivingOn transceiver: RTCRtpTransceiver) {
         let track = transceiver.receiver.track
+        let isCamera = cameraMid != nil && transceiver.mid == cameraMid
         DispatchQueue.main.async {
-            if let v = track as? RTCVideoTrack {
+            if let v = track as? RTCVideoTrack, isCamera {
+                self.delegate?.peerSession(self, didReceiveRemoteCamera: v)
+            } else if let v = track as? RTCVideoTrack {
                 self.delegate?.peerSession(self, didReceiveRemoteVideo: v)
             } else if let a = track as? RTCAudioTrack {
                 self.remoteVoiceTrack = a

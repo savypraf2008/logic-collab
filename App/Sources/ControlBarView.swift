@@ -33,7 +33,17 @@ struct ControlBarView: View {
 
             divider
 
+            iconButton(session.cameraOn ? "video.fill" : "video.slash.fill", on: session.cameraOn, help: "Camera on/off") {
+                session.cameraOn.toggle()
+                if session.cameraOn { openWindow(id: "cameras") }
+            }
+            iconButton("person.2.crop.square.stack", on: false, help: "Cameras") { openWindow(id: "cameras") }
             iconButton("slider.vertical.3", on: false, help: "Mixer") { openWindow(id: "mixer") }
+            if session.role == .host {
+                iconButton("metronome.fill", on: session.studioSync, help: "Studio sync: hear guests and Logic together") {
+                    session.studioSync.toggle()
+                }
+            }
 
             iconButton("pin.fill", on: alwaysOnTop, help: "Always on top") { alwaysOnTop.toggle() }
         }

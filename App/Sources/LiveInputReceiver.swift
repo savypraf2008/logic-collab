@@ -21,14 +21,14 @@ final class LiveInputReceiver: @unchecked Sendable {
     private var firstPacketAt: Double?
 
     /// Virtual devices in order of preference. 16ch gives each of 4 guests 4 inputs.
-    static func pickDevice(channels: Int, slot: Int) -> (AudioDevice, Int)? {
+    static func pickDevice(channels: Int, slot: Int, allowTwoChannel: Bool = true) -> (AudioDevice, Int)? {
         let outs = AudioDevices.outputs.filter { $0.name.localizedCaseInsensitiveContains("BlackHole") }
         let stride = 4
         if let big = outs.filter({ $0.outputChannels >= slot * stride && $0.outputChannels > 2 })
             .min(by: { $0.outputChannels < $1.outputChannels }) {
             return (big, (slot - 1) * stride)
         }
-        if slot == 1, channels <= 2, let two = outs.first(where: { $0.outputChannels >= 2 }) { return (two, 0) }
+        if allowTwoChannel, slot == 1, channels <= 2, let two = outs.first(where: { $0.outputChannels >= 2 }) { return (two, 0) }
         return nil
     }
 
@@ -36,9 +36,10 @@ final class LiveInputReceiver: @unchecked Sendable {
         AudioDevices.outputs.contains { $0.name.localizedCaseInsensitiveContains("BlackHole") }
     }
 
-    init?(slot: Int, channels requested: Int) {
+    /// - allowTwoChannel: false in studio sync, where BlackHole 2ch carries Logic's output.
+    init?(slot: Int, channels requested: Int, allowTwoChannel: Bool = true) {
         let channels = max(1, min(requested, 4))
-        guard let (device, first) = Self.pickDevice(channels: channels, slot: slot) else { return nil }
+        guard let (device, first) = Self.pickDevice(channels: channels, slot: slot, allowTwoChannel: allowTwoChannel) else { return nil }
         deviceName = device.name
         firstChannel = first
         self.channels = channels

@@ -114,3 +114,115 @@ extension BlackHoleTests {
         XCTAssertEqual(p[3], 0.25, accuracy: 0.01)
     }
 }
+
+extension BlackHoleTests {
+    /// Studio sync: the host's DAW monitor and a guest's live audio are played by
+    /// two separate players at the same fixed delay. A beat in the music and the
+    /// guest's note played on that beat must come out at the same instant.
+    func testDAWAndGuestMonitorsComeOutTogether() throws {
+        guard ProcessInfo.processInfo.environment["LC_BLACKHOLE"] != nil else { throw XCTSkip("set LC_BLACKHOLE=1") }
+        let bh = try XCTUnwrap(AudioDevices.all().first { $0.name.contains("BlackHole 16ch") })
+
+        let rec = AVAudioEngine()
+        try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
+        let fmt = rec.inputNode.inputFormat(forBus: 0)
+        var onsets = [Int: Double]()
+        let lock = NSLock()
+        rec.inputNode.installTap(onBus: 0, bufferSize: 256, format: fmt) { buf, when in
+            guard let d = buf.floatChannelData else { return }
+            let t0 = HostClock.seconds(fromMachTime: when.hostTime)
+            for c in [0, 2] {
+                lock.withLock {
+                    guard onsets[c] == nil else { return }
+                    for f in 0..<Int(buf.frameLength) where abs(d[c][f]) > 0.2 {
+                        onsets[c] = t0 + Double(f) / fmt.sampleRate; break
+                    }
+                }
+            }
+        }
+        try rec.start()
+        defer { rec.stop() }
+
+        func player(channel: Int) throws -> DAWAudioPlayer {
+            let p = DAWAudioPlayer(channels: 1, direct: true)
+            try p.start()
+            var map = [Int](repeating: -1, count: bh.outputChannels)
+            map[channel] = 0
+            try p.setOutputDevice(bh.id, channelMap: map)
+            return p
+        }
+        let dawMonitor = try player(channel: 0)    // "Logic" (host DAW, delayed)
+        let guestMonitor = try player(channel: 2)  // "guest singing on the beat"
+        defer { dawMonitor.stop(); guestMonitor.stop() }
+
+        // The guest's audio arrives ~180 ms later over the network than the
+        // DAW audio is produced locally, but both carry the same host timestamp.
+        let start = Int64(HostClock.now * 48000)
+        let beat = start + 24_000
+        func packet(_ t: Int64, _ seq: UInt32) -> Data {
+            AudioPacket(sequence: seq, hostSampleTime: t, sampleRate: 48000, channels: 1, format: .float32,
+                        samples: (0..<240).map { i in t + Int64(i) >= beat ? (i % 2 == 0 ? 0.7 : -0.7) : 0 }).encoded()
+        }
+        dawMonitor.receive(packet(start, 0)); guestMonitor.receive(packet(start, 0))
+        dawMonitor.setFixedDelay(0.4); guestMonitor.setFixedDelay(0.4)
+        var t = start + 240, seq: UInt32 = 1
+        var guestQueue: [(Double, Data)] = []
+        let end = HostClock.now + 1.4
+        while HostClock.now < end {
+            let now = HostClock.now
+            while t < Int64(now * 48000) + 480 {
+                let d = packet(t, seq)
+                dawMonitor.receive(d)                          // local, immediate
+                guestQueue.append((now + 0.18, d))             // network-delayed
+                t += 240; seq += 1
+            }
+            while let first = guestQueue.first, first.0 <= now { guestMonitor.receive(first.1); guestQueue.removeFirst() }
+            Thread.sleep(forTimeInterval: 0.002)
+        }
+        let o = lock.withLock { onsets }
+        let daw = try XCTUnwrap(o[0], "no DAW beat heard"), guest = try XCTUnwrap(o[2], "no guest note heard")
+        print(String(format: "Studio sync: guest note vs DAW beat = %+.2f ms apart (beat heard %.0f ms after it was played)",
+                     (guest - daw) * 1000, (daw - Double(beat) / 48000) * 1000))
+        XCTAssertEqual(guest, daw, accuracy: 0.003, "within 3 ms")
+    }
+
+    /// Logic -> BlackHole 2ch -> DeviceAudioCapture keeps host-clock timestamps.
+    func testDeviceCaptureTimestamps() throws {
+        guard ProcessInfo.processInfo.environment["LC_BLACKHOLE"] != nil else { throw XCTSkip("set LC_BLACKHOLE=1") }
+        let bh2 = try XCTUnwrap(AudioDevices.all().first { $0.name.contains("BlackHole 2ch") })
+        let logic = DAWAudioPlayer(channels: 2)      // stands in for Logic's output
+        try logic.start()
+        try logic.setOutputDevice(bh2.id)
+        defer { logic.stop() }
+        let cap = DeviceAudioCapture()
+        var onset: Double?
+        let lock = NSLock()
+        cap.onBuffer = { buf, t in
+            guard let d = buf.floatChannelData else { return }
+            lock.withLock {
+                guard onset == nil else { return }
+                for f in 0..<Int(buf.frameLength) where abs(d[0][f]) > 0.2 { onset = t + Double(f) / 48000; break }
+            }
+        }
+        try cap.start(deviceNameContains: "BlackHole 2ch")
+        defer { cap.stop() }
+
+        let start = Int64(HostClock.now * 48000)
+        let burst = start + 24_000
+        logic.receive(AudioPacket(sequence: 0, hostSampleTime: start, sampleRate: 48000, channels: 2, format: .pcm24,
+                                  samples: [Float](repeating: 0, count: 480)).encoded())
+        logic.setFixedDelay(0.2)
+        var t = start + 240, seq: UInt32 = 1
+        while t < start + 60_000 {
+            let s = (0..<240).flatMap { i -> [Float] in let v: Float = t + Int64(i) >= burst ? (i % 2 == 0 ? 0.6 : -0.6) : 0; return [v, v] }
+            logic.receive(AudioPacket(sequence: seq, hostSampleTime: t, sampleRate: 48000, channels: 2, format: .pcm24, samples: s).encoded())
+            t += 240; seq += 1
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while lock.withLock({ onset }) == nil, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+        let heard = try XCTUnwrap(lock.withLock { onset })
+        let measured = heard - Double(burst) / 48000
+        print(String(format: "BlackHole 2ch capture: burst played at T+200 ms, captured stamped T+%.1f ms", measured * 1000))
+        XCTAssertEqual(measured, 0.2, accuracy: 0.01)
+    }
+}

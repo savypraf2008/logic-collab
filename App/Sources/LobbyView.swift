@@ -34,6 +34,9 @@ struct LobbyView: View {
         .onChange(of: session.remoteVideoTrack != nil) { _, has in
             if has { openWindow(id: "viewer") }
         }
+        .onChange(of: session.remoteCameraOn.values.contains(true)) { _, on in
+            if on { openWindow(id: "cameras") }
+        }
     }
 
     private var header: some View {
@@ -45,6 +48,7 @@ struct LobbyView: View {
             }
             Spacer()
             if session.phase != .lobby {
+                Button("Cameras") { openWindow(id: "cameras") }
                 Button("Mixer") { openWindow(id: "mixer") }
                 Button("Leave", role: .destructive) { session.leave() }
             }
@@ -159,6 +163,7 @@ struct HostDashboard: View {
             }
             ForEach(session.participants) { ParticipantCard(p: $0) }
 
+            StudioSyncPanel()
             mtcStatus
             if !session.virtualDeviceInstalled {
                 GroupBox {
@@ -311,8 +316,14 @@ struct GuestDashboard: View {
                                                          : "Sending: " + session.midiSources.joined(separator: ", "))
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Hear yourself with your interface's direct monitoring, or turn up “Me (input monitor)” in the Mixer. Never through the host: that would be late.")
+                    Toggle("Hear myself instantly, in time with the music", isOn: Binding(
+                        get: { !(session.mixer.first { $0.id == "self" }?.muted ?? false) },
+                        set: { session.setMixer("self", muted: !$0) }))
+                    Text("Your input plays back on this Mac in a few ms, so you hear yourself on the beat with the music you're receiving. Turn this off if your interface's direct-monitor knob already does it.")
                         .font(.caption).foregroundStyle(.secondary)
+                    if let info = session.hostSyncInfo {
+                        Label(info, systemImage: "metronome").font(.caption).foregroundStyle(Theme.purpleBright)
+                    }
                     Text("Max 4 inputs are sent live. Takes record every selected input.").font(.caption2).foregroundStyle(.tertiary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }

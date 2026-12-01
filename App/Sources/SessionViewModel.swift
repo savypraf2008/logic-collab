@@ -113,6 +113,17 @@ final class SessionViewModel: ObservableObject {
     @Published var room: RoomLink?
     @Published var virtualDeviceInstalled = LiveInputReceiver.virtualDeviceInstalled
 
+    // Camera
+    @Published var cameraOn = false { didSet { if cameraOn != oldValue { applyCamera() } } }
+    @Published var localCameraTrack: RTCVideoTrack?
+    @Published var remoteCameras: [String: RTCVideoTrack] = [:]
+    @Published var remoteCameraOn: [String: Bool] = [:]
+
+    // Studio sync (host hears the DAW and guests lined up; guests hear themselves instantly)
+    @Published var studioSync = false { didSet { if studioSync != oldValue { applyStudioSync() } } }
+    @Published var syncDelayMs: Int?
+    @Published var hostSyncInfo: String?          // guest side
+
     // Guest viewer
     @Published var remoteVideoTrack: RTCVideoTrack?
     @Published var remoteScreenSize = CGSize(width: 16, height: 10)
@@ -146,6 +157,10 @@ final class SessionViewModel: ObservableObject {
     private var roster: [RosterEntry] = []
     private var currentTakeID: String?
     private var meterTimer: Timer?
+    private lazy var camera = CameraCapture()
+    private var deviceCapture: DeviceAudioCapture?
+    private var dawMonitor: DAWAudioPlayer?        // read on the capture thread via broadcastLock
+    private var monitorDelay: Double?
 
     init() {
         overrideMonitor.onHostActivity = { [weak self] in
@@ -197,6 +212,7 @@ final class SessionViewModel: ObservableObject {
         let peer = PeerSession(role: .host, iceServers: settings.iceServers)
         peer.delegate = self
         peer.addScreenTrack(host.videoSource.track, maxBitrate: Int(settings.videoMbps * 1_000_000))
+        peer.addCameraSlot(track: cameraOn ? camera.track : nil)
         peer.addTalkbackMic()
         let link = PeerLink(id: UUID().uuidString, slot: slot, peer: peer)
         link.roomGuestID = roomGuestID
@@ -242,6 +258,8 @@ final class SessionViewModel: ObservableObject {
         link.live?.stop()
         link.peer.close()
         participants.removeAll { $0.id == id }
+        remoteCameras[id] = nil
+        remoteCameraOn[id] = nil
         refreshBroadcast()
         updateVoiceRelay()
         sendRoster()
@@ -249,8 +267,9 @@ final class SessionViewModel: ObservableObject {
     }
 
     private func broadcast(_ data: Data) {
-        let peers = broadcastLock.withLock { broadcastPeers }
+        let (peers, monitor) = broadcastLock.withLock { (broadcastPeers, dawMonitor) }
         for p in peers { p.sendDAWAudio(data) }
+        monitor?.receive(data)
     }
 
     /// Publishes the main-thread link state to the WebRTC/capture threads.
@@ -357,6 +376,7 @@ final class SessionViewModel: ObservableObject {
             links = [link]
             do {
                 let (response, hostName) = try await peer.acceptInvite(text, name: settings.displayName)
+                if cameraOn { peer.setCameraTrack(camera.track) }
                 link.name = hostName
                 participants = [Participant(id: "host", slot: 0, name: hostName)]
                 if viaRoom {
@@ -411,6 +431,10 @@ final class SessionViewModel: ObservableObject {
         voiceCapture?.stop(); voiceCapture = nil
         relayLock.withLock { relayPlayers.values.forEach { $0.stop() }; relayPlayers = [:] }
         remoteVideoTrack = nil
+        remoteCameras = [:]
+        remoteCameraOn = [:]
+        if studioSync { studioSync = false }
+        hostSyncInfo = nil
         if sendLiveInput { sendLiveInput = false }
         if sendMIDI { sendMIDI = false }
         myRouting = nil
@@ -447,6 +471,10 @@ final class SessionViewModel: ObservableObject {
 
     private func onConnected(_ link: PeerLink) {
         applyMic()
+        link.peer.sendControl(.camera(on: cameraOn))
+        if role == .host, studioSync {
+            link.peer.sendControl(.syncMonitor(enabled: true, delayMs: syncDelayMs))
+        }
         if role == .host {
             refreshBroadcast()
             updateParticipant(link.id) { $0.inviteCode = nil }
@@ -484,6 +512,8 @@ final class SessionViewModel: ObservableObject {
         if role == .host {
             if let host { dawPeak = host.audioSender.peak }
             mtcActive = mtc.isReceiving
+            if studioSync { updateMonitorDelay() }
+            if let m = dawMonitor { setPeak("daw-sync", max(m.stats.peakL, m.stats.peakR)) }
             for l in links {
                 guard let live = l.live else { continue }
                 if let d = live.lockIfReady(minDelay: l.delay.locked) {
@@ -526,8 +556,9 @@ final class SessionViewModel: ObservableObject {
             for r in roster where r.slot != 0 && r.name != settings.displayName {
                 keep("relay-\(r.slot)", "\(r.name)'s voice", 0.9)
             }
-            keep("self", "Me (input monitor)", 0)
+            keep("self", "Me (instant)", 0.8)
         } else {
+            if studioSync { keep("daw-sync", "Logic (in sync with guests)", 0.9) }
             for l in links {
                 let n = l.name.nilIfEmpty ?? "Guest \(l.slot)"
                 keep("voice-\(l.id)", "\(n)'s voice", 0.9)
@@ -552,6 +583,7 @@ final class SessionViewModel: ObservableObject {
         for c in mixer {
             let gain = (c.muted || (anySolo && !c.solo)) ? 0 : c.volume
             if c.id == "daw" { player?.volume = Float(gain) }
+            else if c.id == "daw-sync" { dawMonitor?.volume = Float(gain) }
             else if c.id == "self" { recorder?.monitorVolume = Float(gain) }
             else if c.id == "voice-host" { links.first?.peer.setVoiceVolume(gain) }
             else if c.id.hasPrefix("voice-") { links.first { "voice-\($0.id)" == c.id }?.peer.setVoiceVolume(gain) }
@@ -610,6 +642,104 @@ final class SessionViewModel: ObservableObject {
         links.first { $0.id == id }?.peer.sendControl(.revokeControl(reason: reason))
     }
 
+    // MARK: - Camera
+
+    private func applyCamera() {
+        if cameraOn {
+            Task { @MainActor in
+                guard await AVCaptureDevice.requestAccess(for: .video) else {
+                    errorMessage = "Allow camera access for Logic Collab in System Settings ▸ Privacy & Security ▸ Camera."
+                    cameraOn = false
+                    return
+                }
+                do {
+                    try await camera.start()
+                    localCameraTrack = camera.track
+                    for l in links { l.peer.setCameraTrack(camera.track); l.peer.sendControl(.camera(on: true)) }
+                } catch {
+                    errorMessage = "Couldn't start the camera: \(error.localizedDescription)"
+                    cameraOn = false
+                }
+            }
+        } else {
+            camera.stop()
+            localCameraTrack = nil
+            for l in links { l.peer.setCameraTrack(nil); l.peer.sendControl(.camera(on: false)) }
+        }
+    }
+
+    /// Name shown under a remote camera tile.
+    func cameraName(for id: String) -> String {
+        links.first { $0.id == id }?.name.nilIfEmpty ?? (role == .guest ? "Host" : "Guest")
+    }
+
+    // MARK: - Studio sync
+
+    /// Host: hear Logic and every guest's live playing lined up.
+    ///
+    /// Logic's output goes into BlackHole 2ch (so the host doesn't hear it
+    /// directly). We stream it to guests from there, and play it back to the
+    /// host delayed by the same amount as the guests' live audio. Both carry
+    /// host-clock timestamps, so beat and performance come out together.
+    private func applyStudioSync() {
+        guard role == .host, let host else { if studioSync { studioSync = false }; return }
+        if studioSync {
+            let inputs = AudioDevices.inputs
+            guard inputs.contains(where: { $0.name.contains("BlackHole 2ch") }) else {
+                errorMessage = "Studio sync needs BlackHole 2ch (free): brew install --cask blackhole-2ch"
+                studioSync = false
+                return
+            }
+            guard AudioDevices.outputs.contains(where: { $0.name.localizedCaseInsensitiveContains("BlackHole") && $0.outputChannels > 2 }) else {
+                errorMessage = "Studio sync also needs BlackHole 16ch for guests' inputs: brew install --cask blackhole-16ch"
+                studioSync = false
+                return
+            }
+            let cap = DeviceAudioCapture()
+            cap.onBuffer = { [weak host] buf, t in host?.audioSender.push(buf, hostTime: t) }
+            do { try cap.start(deviceNameContains: "BlackHole 2ch") } catch {
+                errorMessage = "Couldn't read BlackHole 2ch: \(error.localizedDescription)"
+                studioSync = false
+                return
+            }
+            host.useSCKAudio = false
+            host.audioSender.reset()
+            deviceCapture = cap
+            let monitor = DAWAudioPlayer()
+            try? monitor.start()
+            broadcastLock.withLock { dawMonitor = monitor }
+            monitorDelay = nil
+            // Guests already live on BlackHole 2ch must move to 16ch.
+            for l in links where l.live?.deviceName.contains("2ch") == true { startLive(for: l, channels: l.live?.channels ?? 2) }
+            rebuildMixer()
+            updateMonitorDelay()
+        } else {
+            deviceCapture?.stop()
+            deviceCapture = nil
+            host.useSCKAudio = true
+            host.audioSender.reset()
+            let m = broadcastLock.withLock { () -> DAWAudioPlayer? in let m = dawMonitor; dawMonitor = nil; return m }
+            m?.stop()
+            for l in links { l.live?.monitor.setFixedDelay(nil) }
+            monitorDelay = nil
+            syncDelayMs = nil
+            rebuildMixer()
+        }
+        for l in connectedGuests { l.peer.sendControl(.syncMonitor(enabled: studioSync, delayMs: syncDelayMs)) }
+    }
+
+    /// Everyone in the host's ears plays at one delay: the slowest guest's.
+    private func updateMonitorDelay() {
+        let locked = links.compactMap { $0.live?.lockedDelay }
+        let target = DelayLock.round(max(locked.max() ?? 0.35, 0.15))
+        guard target != monitorDelay else { return }
+        monitorDelay = target
+        dawMonitor?.setFixedDelay(target)
+        for l in links { l.live?.monitor.setFixedDelay(target) }
+        syncDelayMs = Int((target * 1000).rounded())
+        for l in connectedGuests { l.peer.sendControl(.syncMonitor(enabled: true, delayMs: syncDelayMs)) }
+    }
+
     // MARK: - Live input (guest -> host's DAW)
 
     private func applyLiveInput() {
@@ -631,11 +761,12 @@ final class SessionViewModel: ObservableObject {
     private func startLive(for link: PeerLink, channels: Int) {
         link.live?.stop()
         virtualDeviceInstalled = LiveInputReceiver.virtualDeviceInstalled
-        guard let r = LiveInputReceiver(slot: link.slot, channels: channels) else {
+        guard let r = LiveInputReceiver(slot: link.slot, channels: channels, allowTwoChannel: !studioSync) else {
             errorMessage = "\(link.name) is sending live audio, but no suitable BlackHole device was found. Install BlackHole 16ch (free): brew install --cask blackhole-16ch"
             return
         }
         r.monitor.volume = mixerGain("live-\(link.id)")
+        if studioSync, let d = monitorDelay { r.monitor.setFixedDelay(d) }
         link.live = r
         refreshBroadcast()
         updateParticipant(link.id) {
@@ -928,6 +1059,12 @@ final class SessionViewModel: ObservableObject {
             rebuildMixer()
         case .voiceRelay(let on) where !isHost:
             setVoiceRelay(on)
+        case .camera(let on):
+            remoteCameraOn[link.id] = on
+        case let .syncMonitor(enabled, delayMs) where !isHost:
+            hostSyncInfo = enabled
+                ? "\(peerName) is in studio sync: they hear you and the music together, \(delayMs.map { "\($0) ms" } ?? "a moment") after you play. Play to what you hear."
+                : nil
 
         // takes
         case .takeStart(let id):
@@ -987,6 +1124,11 @@ extension SessionViewModel: PeerSessionDelegate {
 
     func peerSession(_ session: PeerSession, didReceiveRemoteVideo track: RTCVideoTrack) {
         if role == .guest { remoteVideoTrack = track }
+    }
+
+    func peerSession(_ session: PeerSession, didReceiveRemoteCamera track: RTCVideoTrack) {
+        guard let link = link(for: session) else { return }
+        remoteCameras[link.id] = track
     }
 
     func peerSession(_ session: PeerSession, didReceiveRemoteAudio track: RTCAudioTrack) {

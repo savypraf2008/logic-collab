@@ -46,6 +46,12 @@ struct LogicCollabApp: App {
         }
         .defaultSize(width: 1280, height: 800)
 
+        Window("Cameras", id: "cameras") {
+            CamerasWindow()
+                .environmentObject(session)
+        }
+        .defaultSize(width: 720, height: 460)
+
         Window("Mixer", id: "mixer") {
             MixerView()
                 .environmentObject(session)

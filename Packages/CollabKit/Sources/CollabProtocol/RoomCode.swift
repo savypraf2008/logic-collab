@@ -15,11 +15,14 @@ public struct InviteCode: Codable, Sendable, Equatable {
     public var sdp: String
     public var name: String
     public var version: Int = 1
+    /// Which media section carries webcam video (vs. the screen share).
+    public var cameraMid: String?
 
-    public init(kind: Kind, sdp: String, name: String) {
+    public init(kind: Kind, sdp: String, name: String, cameraMid: String? = nil) {
         self.kind = kind
         self.sdp = sdp
         self.name = name
+        self.cameraMid = cameraMid
     }
 
     static let invitePrefix = "LCI1-"

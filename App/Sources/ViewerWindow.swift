@@ -19,6 +19,19 @@ struct ViewerWindow: View {
                 Text("Waiting for the host's screen…").foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            if let cam = session.remoteCameras["host"], session.remoteCameraOn["host"] == true {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        VideoTile(track: cam, name: session.peerName.nilIfEmpty ?? "Host")
+                            .frame(width: 240, height: 135)
+                            .shadow(color: Theme.purple.opacity(0.5), radius: 10)
+                            .padding(14)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
             HStack {
                 Text(session.guestHasControl
                      ? "You're controlling \(session.peerName)'s Mac — every key and click goes there"
