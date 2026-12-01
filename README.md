@@ -8,7 +8,7 @@ No servers, no accounts, no subscriptions: swap a pair of text codes (or share a
 
 ## Get it
 
-- **Using it**: get `LogicCollab-x.y.z.zip` from whoever builds it and follow `READ ME FIRST.txt` inside. Full guide: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+- **Using it**: download the latest zip from [Releases](https://github.com/savypraf2008/logic-collab/releases/latest) and follow `READ ME FIRST.txt` inside. In the app, **Help ▸ How to Use Logic Collab** has quick and detailed setup for hosts and guests. Full guide: [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 - **Building it**: `brew install xcodegen && ./scripts/bootstrap.sh`, then `./scripts/package.sh` to make the shareable zip. See [docs/SETUP.md](docs/SETUP.md).
 
 ## What works
@@ -32,6 +32,8 @@ No servers, no accounts, no subscriptions: swap a pair of text codes (or share a
 Guests need only the app and headphones: no Logic, no BlackHole. Their interface and MIDI controller stream straight into the host's Logic.
 
 Not included: DAW plug-in versions (VST3/AU/AAX). System audio capture already streams exactly what Logic outputs. AAX requires Avid's paid developer program.
+
+**Tested:** 31 package tests (including hardware checks on BlackHole and a room rendezvous over the internet) plus a 39-check in-app self-test (`--self-test`) covering every feature end to end. See [docs/SETUP.md](docs/SETUP.md).
 
 How it works, including why takes line up despite 300 ms of latency: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

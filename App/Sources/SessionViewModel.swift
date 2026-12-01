@@ -167,6 +167,18 @@ final class SessionViewModel: ObservableObject {
 
     let settings = AppSettings.shared
 
+    // MARK: Self-test seams (LogicCollab --self-test)
+    /// Real session code end to end; only the device edges (mic, camera, screen
+    /// capture, mouse injection, BlackHole reads) are replaced by silent test signals.
+    static var selfTest = false
+    var displayNameOverride: String?
+    var myName: String { displayNameOverride ?? settings.displayName }
+    @Published var voiceRelayOn = false
+    private(set) var selfTestInputsReceived = 0
+    private var testCamera: ScreenVideoSource?
+    private var testTimers: [DispatchSourceTimer] = []
+    private var takeStartedAt: Double?
+
     private var links: [PeerLink] = []
     private let broadcastLock = OSAllocatedUnfairLock()
     private var broadcastPeers: [PeerSession] = []      // capture thread reads this
@@ -233,7 +245,7 @@ final class SessionViewModel: ObservableObject {
     /// Permissions + capture pipeline. Safe to call twice.
     @MainActor private func prepareHost() async -> Bool {
         if host != nil { return true }
-        var screenOK = CGPreflightScreenCaptureAccess()
+        var screenOK = Self.selfTest || CGPreflightScreenCaptureAccess()
         if !screenOK { screenOK = await ScreenAudioCapture.hasPermission() }
         guard screenOK else {
             CGRequestScreenCaptureAccess()   // adds Logic Collab to the list in System Settings
@@ -241,7 +253,7 @@ final class SessionViewModel: ObservableObject {
             permissionHelp = .screenRecording
             return false
         }
-        _ = await AVCaptureDevice.requestAccess(for: .audio)
+        if !Self.selfTest { _ = await AVCaptureDevice.requestAccess(for: .audio) }
         let pipeline = HostPipeline(format: settings.dawFormat) { [weak self] data in self?.broadcast(data) }
         pipeline.onStopped = { [weak self] error in
             DispatchQueue.main.async { if let error { self?.errorMessage = "Screen capture stopped: \(error.localizedDescription)" } }
@@ -250,7 +262,7 @@ final class SessionViewModel: ObservableObject {
         mtc.start()
         startMeters()
         if settings.routeLogicThroughApp { startRouting() }
-        syncHotKey = GlobalHotKey.studioSync { [weak self] in self?.toggleStudioSync() }
+        if !Self.selfTest { syncHotKey = GlobalHotKey.studioSync { [weak self] in self?.toggleStudioSync() } }
         return true
     }
 
@@ -264,7 +276,7 @@ final class SessionViewModel: ObservableObject {
         peer.delegate = self
         peer.addScreenTrack(host.videoSource.track, maxBitrate: Int(settings.videoMbps * 1_000_000))
         peer.addCameraSlot(track: cameraOn ? camera.track : nil)
-        peer.addTalkbackMic()
+        if !Self.selfTest { peer.addTalkbackMic() }
         let link = PeerLink(id: UUID().uuidString, slot: slot, peer: peer)
         link.roomGuestID = roomGuestID
         link.name = roomGuestName ?? ""
@@ -275,7 +287,7 @@ final class SessionViewModel: ObservableObject {
         rebuildMixer()
         Task { @MainActor in
             do {
-                let code = try await peer.createInvite(name: settings.displayName)
+                let code = try await peer.createInvite(name: myName)
                 if let roomGuestID {
                     try await roomSignaling?.publish(.invite(to: roomGuestID, code: code))
                 } else {
@@ -379,7 +391,7 @@ final class SessionViewModel: ObservableObject {
 
     private func knock() {
         guard case .guestJoiningRoom = phase, let signaling = roomSignaling else { helloTimer?.invalidate(); return }
-        let me = myRoomID, name = settings.displayName
+        let me = myRoomID, name = myName
         Task { try? await signaling.publish(.hello(from: me, name: name)) }
     }
 
@@ -418,15 +430,15 @@ final class SessionViewModel: ObservableObject {
         if !viaRoom { phase = .guestPreparing }
         errorMessage = nil
         Task { @MainActor in
-            _ = await AVCaptureDevice.requestAccess(for: .audio)
+            if !Self.selfTest { _ = await AVCaptureDevice.requestAccess(for: .audio) }
             let peer = PeerSession(role: .guest, iceServers: settings.iceServers)
             peer.delegate = self
             peer.addVideoReceiver()
-            peer.addTalkbackMic()
+            if !Self.selfTest { peer.addTalkbackMic() }
             let link = PeerLink(id: "host", slot: 0, peer: peer)
             links = [link]
             do {
-                let (response, hostName) = try await peer.acceptInvite(text, name: settings.displayName)
+                let (response, hostName) = try await peer.acceptInvite(text, name: myName)
                 if cameraOn { peer.setCameraTrack(camera.track) }
                 link.name = hostName
                 participants = [Participant(id: "host", slot: 0, name: hostName)]
@@ -451,7 +463,7 @@ final class SessionViewModel: ObservableObject {
         self.player = player
         let recorder = TakeRecorder(player: player)
         recorder.float32 = settings.takeFloat32
-        try? recorder.startMonitoring()
+        if !Self.selfTest { try? recorder.startMonitoring() }
         self.recorder = recorder
         inputDevices = AudioDevices.inputs
         selectedInputDevice = AudioDevices.defaultDevice(input: true)
@@ -537,10 +549,10 @@ final class SessionViewModel: ObservableObject {
             if !captureStarted, let host {
                 captureStarted = true
                 let display = CGMainDisplayID()
-                injector = InputInjector(targetRect: CGDisplayBounds(display))
+                if !Self.selfTest { injector = InputInjector(targetRect: CGDisplayBounds(display)) }
                 Task { @MainActor in
                     do {
-                        try await host.start(display: display)
+                        if Self.selfTest { host.startSynthetic() } else { try await host.start(display: display) }
                     } catch {
                         captureStarted = false
                         errorMessage = "Couldn't start screen capture: \(error.localizedDescription)"
@@ -607,7 +619,7 @@ final class SessionViewModel: ObservableObject {
             let hostName = links.first?.name.nilIfEmpty ?? "Host"
             keep("daw", "\(hostName)'s DAW", 1)
             keep("voice-host", "\(hostName)'s voice", 0.9)
-            for r in roster where r.slot != 0 && r.name != settings.displayName {
+            for r in roster where r.slot != 0 && r.name != myName {
                 keep("relay-\(r.slot)", "\(r.name)'s voice", 0.9)
             }
             keep("self", "Me (instant)", 0.8)
@@ -675,14 +687,14 @@ final class SessionViewModel: ObservableObject {
 
     private func grantControl(to id: String) {
         guard let link = links.first(where: { $0.id == id }) else { return }
-        guard AccessibilityPermission.isGranted else {
+        guard Self.selfTest || AccessibilityPermission.isGranted else {
             AccessibilityPermission.request()
             errorMessage = "Turn on Logic Collab under Accessibility so your guest can control this Mac, then try again. If it's already on, turn it off and on again."
             permissionHelp = .accessibility
             return
         }
         if controllingID != nil { revokeControl(reason: .hostDisabledControl) }
-        if settings.hostOverride { _ = overrideMonitor.start() }
+        if settings.hostOverride && !Self.selfTest { _ = overrideMonitor.start() }
         controllingID = id
         for i in participants.indices { participants[i].controlling = participants[i].id == id }
         link.peer.sendControl(.grantControl)
@@ -702,6 +714,14 @@ final class SessionViewModel: ObservableObject {
     private func applyCamera() {
         if cameraOn {
             Task { @MainActor in
+                if Self.selfTest {
+                    let cam = testCamera ?? ScreenVideoSource(factory: PeerSession.factory, trackID: "camera")
+                    testCamera = cam
+                    startTestFrames(cam, width: 640, height: 480)
+                    localCameraTrack = cam.track
+                    for l in links { l.peer.setCameraTrack(cam.track); l.peer.sendControl(.camera(on: true)) }
+                    return
+                }
                 guard await AVCaptureDevice.requestAccess(for: .video) else {
                     errorMessage = "Turn on Logic Collab under Camera in Privacy & Security."
                     permissionHelp = .camera
@@ -718,7 +738,7 @@ final class SessionViewModel: ObservableObject {
                 }
             }
         } else {
-            camera.stop()
+            if !Self.selfTest { camera.stop() }
             localCameraTrack = nil
             for l in links { l.peer.setCameraTrack(nil); l.peer.sendControl(.camera(on: false)) }
         }
@@ -780,6 +800,17 @@ final class SessionViewModel: ObservableObject {
 
     private func startRouting() {
         guard role == .host, let host, deviceCapture == nil else { return }
+        if Self.selfTest {
+            deviceCapture = DeviceAudioCapture()   // not started: no BlackHole read in self-test
+            let monitor = DAWAudioPlayer()
+            monitor.initialLatency = Self.liveMonitorDelay
+            try? monitor.start()
+            monitor.volume = 0
+            broadcastLock.withLock { dawMonitor = monitor }
+            routingReady = true
+            rebuildMixer()
+            return
+        }
         guard AudioDevices.inputs.contains(where: { $0.name.contains("BlackHole 2ch") }) else {
             errorMessage = "Routing needs BlackHole 2ch (free): brew install --cask blackhole-2ch"
             return
@@ -971,12 +1002,14 @@ final class SessionViewModel: ObservableObject {
 
     private func sendRoster() {
         guard role == .host else { return }
-        var entries = [RosterEntry(slot: 0, name: settings.displayName)]
+        var entries = [RosterEntry(slot: 0, name: myName)]
         entries += connectedGuests.map { RosterEntry(slot: $0.slot, name: $0.name.nilIfEmpty ?? "Guest \($0.slot)") }
         for l in connectedGuests { l.peer.sendControl(.roster(entries)) }
     }
 
     private func setVoiceRelay(_ on: Bool) {
+        voiceRelayOn = on
+        if Self.selfTest { return }
         if on, voiceCapture == nil, let peer = links.first?.peer {
             let cap = VoiceCapture { [weak peer] data in peer?.sendVoice(data) }
             try? cap.start()
@@ -1032,10 +1065,12 @@ final class SessionViewModel: ObservableObject {
         guard !isRecordingTake else { return }
         currentTakeID = id
         isRecordingTake = true
-        guard role == .guest, let recorder else { return }
+        guard role == .guest, recorder != nil || Self.selfTest else { return }
         transfers.insert(TransferItem(id: id, kind: .take, name: "Take \(id)", incoming: false,
                                       peerName: peerName, status: .recording), at: 0)
         let folder = IncomingTransfer.folder("My Takes")
+        if Self.selfTest { takeStartedAt = HostClock.now; return }
+        guard let recorder else { return }
         recorder.float32 = settings.takeFloat32
         do {
             try recorder.start(to: folder.appendingPathComponent("take-\(id).wav"))
@@ -1048,13 +1083,17 @@ final class SessionViewModel: ObservableObject {
         guard isRecordingTake, currentTakeID == id else { return }
         isRecordingTake = false
         currentTakeID = nil
-        guard role == .guest, let recorder, let link = links.first else { return }
+        guard role == .guest, let link = links.first else { return }
         do {
-            guard let r = try recorder.stop() else { return }
+            let r: TakeRecorder.Result
+            if Self.selfTest { r = try selfTestTakeFile(id: id) } else {
+                guard let recorder, let rr = try recorder.stop() else { return }
+                r = rr
+            }
             let bytes = (try? FileManager.default.attributesOfItem(atPath: r.url.path)[.size] as? Int) ?? 0
             let meta = TakeMetadata(id: id, byteCount: bytes, sampleRate: r.sampleRate, channels: r.channels,
                                     frameCount: r.frameCount, hostTimeAtFirstSample: r.hostTimeAtFirstSample,
-                                    guestName: settings.displayName)
+                                    guestName: myName)
             updateTransfer(id) { $0.url = r.url; $0.name = r.url.lastPathComponent; $0.status = .transferring(0) }
             enqueue(.take(meta, r.url), to: link)
         } catch {
@@ -1079,7 +1118,7 @@ final class SessionViewModel: ObservableObject {
             let size = (try? FileManager.default.attributesOfItem(atPath: source.path)[.size] as? Int) ?? 0
             for t in targets {
                 let offer = FileOffer(id: String(UUID().uuidString.prefix(8)), name: url.lastPathComponent, byteCount: size,
-                                      isZippedFolder: isDir.boolValue, from: settings.displayName)
+                                      isZippedFolder: isDir.boolValue, from: myName)
                 transfers.insert(TransferItem(id: offer.id, kind: .file, name: url.lastPathComponent, incoming: false,
                                               peerName: t.name, status: .transferring(0), url: url), at: 0)
                 enqueue(.file(offer, source), to: t)
@@ -1121,10 +1160,12 @@ final class SessionViewModel: ObservableObject {
         case .take(let t): (id, name, kind) = (t.id, "Take from \(t.guestName)", .take)
         case .file(let f): (id, name, kind) = (f.id, f.name, .file)
         }
+        // Incoming items are keyed per sender: every guest's take shares the take id.
+        let key = incomingKey(id, link)
         do {
             let url = try link.incoming.begin(meta)
-            transfers.removeAll { $0.id == id && $0.incoming }
-            transfers.insert(TransferItem(id: id, kind: kind, name: name, incoming: true, peerName: link.name,
+            transfers.removeAll { $0.id == key }
+            transfers.insert(TransferItem(id: key, kind: kind, name: name, incoming: true, peerName: link.name,
                                           status: .transferring(0), url: url), at: 0)
             if link.incoming.isComplete { finishIncoming(link) }
         } catch {
@@ -1134,17 +1175,19 @@ final class SessionViewModel: ObservableObject {
 
     private func receiveChunk(_ data: Data, from link: PeerLink) {
         guard let p = link.incoming.append(data), let id = link.incoming.id else { return }
-        updateTransfer(id, incoming: true) { $0.status = .transferring(p) }
+        updateTransfer(incomingKey(id, link), incoming: true) { $0.status = .transferring(p) }
         if link.incoming.isComplete { finishIncoming(link) }
     }
 
     private func finishIncoming(_ link: PeerLink) {
         guard let f = link.incoming.finish(mtc: role == .host ? mtc : nil, syncOffsetMs: settings.syncOffsetMs) else { return }
-        updateTransfer(f.id, incoming: true) {
+        updateTransfer(incomingKey(f.id, link), incoming: true) {
             $0.url = f.url; $0.name = f.url.lastPathComponent; $0.status = .done(placed: f.placed); $0.detail = f.detail
         }
         link.peer.sendControl(f.kind == .take ? .takeReceived(id: f.id, savedAs: f.url.lastPathComponent) : .fileReceived(id: f.id))
     }
+
+    private func incomingKey(_ id: String, _ link: PeerLink) -> String { "\(link.id)|\(id)" }
 
     private func updateTransfer(_ id: String, incoming: Bool? = nil, _ change: (inout TransferItem) -> Void) {
         guard let i = transfers.firstIndex(where: { $0.id == id && (incoming == nil || $0.incoming == incoming) }) else { return }
@@ -1167,6 +1210,7 @@ final class SessionViewModel: ObservableObject {
         case .revokeControl where !isHost:
             guestHasControl = false
         case .input(let event) where isHost && controllingID == link.id:
+            selfTestInputsReceived += 1
             injector?.handle(event)
         case let .streamInfo(w, h):
             remoteScreenSize = CGSize(width: w, height: h)
@@ -1290,4 +1334,72 @@ extension SessionViewModel: PeerSessionDelegate {
         guard let link = link(for: session) else { return }
         updateParticipant(link.id) { $0.rttMs = ms }
     }
+}
+
+// MARK: - Self-test helpers
+
+extension SessionViewModel {
+    /// Pushes moving test frames into a video source (stands in for a camera).
+    fileprivate func startTestFrames(_ source: ScreenVideoSource, width: Int, height: Int) {
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
+        guard let buffer = pb else { return }
+        let t = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        var i: Int64 = 0
+        t.schedule(deadline: .now(), repeating: .milliseconds(33))
+        t.setEventHandler { source.push(buffer, timestamp: CMTime(value: i, timescale: 30)); i += 1 }
+        t.resume()
+        testTimers.append(t)
+    }
+
+    /// A 1-second, -40 dBFS test take written where a real take would go.
+    fileprivate func selfTestTakeFile(id: String) throws -> TakeRecorder.Result {
+        let url = IncomingTransfer.folder("My Takes").appendingPathComponent("take-\(id).wav")
+        let w = try WAVWriter(url: url, sampleRate: 48_000, channels: 1, float32: settings.takeFloat32)
+        try w.write(interleaved: (0..<48_000).map { Float(sin(Double($0) * 0.0577)) * 0.01 })
+        try w.finish()
+        let heard = takeStartedAt.flatMap { player?.hostTime(forGuestTime: $0) }
+        return TakeRecorder.Result(url: url, sampleRate: 48_000, channels: 1, frameCount: 48_000, hostTimeAtFirstSample: heard)
+    }
+
+    /// Guest: stream a quiet test tone as "live input" for `seconds`.
+    func selfTestStreamLiveInput(seconds: Double) {
+        guard let sender = liveSender else { return }
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let t = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        let end = HostClock.now + seconds
+        var phase = 0.0
+        t.schedule(deadline: .now(), repeating: .milliseconds(10))
+        t.setEventHandler { [weak self] in
+            guard let self, HostClock.now < end, let heard = self.player?.hostTime(forGuestTime: HostClock.now) else { return }
+            let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 480)!
+            buf.frameLength = 480
+            for f in 0..<480 {
+                let v = Float(sin(phase)) * 0.01; phase += 0.0577
+                buf.floatChannelData![0][f] = v; buf.floatChannelData![1][f] = v
+            }
+            sender.push(buf, hostTime: heard)
+        }
+        t.resume()
+        testTimers.append(t)
+    }
+
+    /// Guest: send MIDI as if played on a controller now.
+    func selfTestSendMIDI(_ bytes: [UInt8]) {
+        let heard = player?.hostTime(forGuestTime: HostClock.now)
+        links.first?.peer.sendControl(.midi(bytes: bytes, hostTime: heard))
+    }
+
+    /// Guest: send a talkback voice packet for relay.
+    func selfTestSendVoice() {
+        let p = AudioPacket(sequence: 0, hostSampleTime: Int64(HostClock.now * 48_000), sampleRate: 48_000, channels: 1,
+                            format: .pcm16, samples: [Float](repeating: 0.01, count: 480))
+        links.first?.peer.sendVoice(p.encoded())
+    }
+
+    var selfTestRelayCount: Int { relayLock.withLock { relayPlayers.values.reduce(0) { $0 + $1.stats.receivedPackets } } }
+    var selfTestPlayerStats: DAWAudioPlayer.Stats? { player?.stats }
+    var selfTestLinkCount: Int { links.count }
+    func selfTestStopTimers() { testTimers.forEach { $0.cancel() }; testTimers = [] }
 }

@@ -1,6 +1,7 @@
 import AVFoundation
 import CollabProtocol
 import Foundation
+import os
 
 /// Host side: turns ScreenCaptureKit PCM into small timestamped `AudioPacket`s.
 ///
@@ -19,6 +20,9 @@ public final class DAWAudioSender: @unchecked Sendable {
     private var pendingStart: Int64 = 0
     private var channels = 2
     private var sampleRate: UInt32 = 48_000
+    /// push() runs on capture threads while reset() can come from the main
+    /// thread (leave, studio-sync switch); they must never interleave.
+    private let lock = OSAllocatedUnfairLock()
 
     public init() {}
 
@@ -30,6 +34,8 @@ public final class DAWAudioSender: @unchecked Sendable {
     /// `buffer` is float32 non-interleaved (what SCK delivers). `hostTime` is the
     /// buffer's presentation time on the host clock, in seconds.
     public func push(_ buffer: AVAudioPCMBuffer, hostTime: Double) {
+        lock.lock()
+        defer { lock.unlock() }
         guard let data = buffer.floatChannelData else { return }
         let frames = Int(buffer.frameLength)
         let ch = Int(buffer.format.channelCount)
@@ -67,8 +73,10 @@ public final class DAWAudioSender: @unchecked Sendable {
     }
 
     public func reset() {
-        pending.removeAll()
-        nextSampleTime = nil
+        lock.withLock {
+            pending.removeAll()
+            nextSampleTime = nil
+        }
     }
 
     private func flush() {

@@ -230,3 +230,25 @@ extension CollabProtocolTests {
         XCTAssertEqual(buf.floatChannelData![0][2], 1.5)
     }
 }
+
+extension CollabProtocolTests {
+    /// Regression: leaving a session reset the sender on the main thread while a
+    /// capture thread was pushing audio, crashing the app.
+    func testSenderSurvivesConcurrentResetWhilePushing() {
+        let sender = DAWAudioSender()
+        sender.send = { _ in }
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+        let done = expectation(description: "pushes")
+        DispatchQueue.global().async {
+            var t = 0.0
+            for _ in 0..<20_000 {
+                let b = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 480)!
+                b.frameLength = 480
+                sender.push(b, hostTime: t); t += 0.01
+            }
+            done.fulfill()
+        }
+        for _ in 0..<20_000 { sender.reset() }
+        wait(for: [done], timeout: 30)
+    }
+}

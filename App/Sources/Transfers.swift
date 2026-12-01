@@ -100,14 +100,30 @@ final class IncomingTransfer {
             guard f.isZippedFolder else {
                 return Finished(id: f.id, kind: .file, url: url, placed: true, detail: "Saved to Music ▸ Logic Collab ▸ Received")
             }
-            let dest = Self.unique(Self.receivedFolder.appendingPathComponent(Self.safe(f.name)))
+            // Unpack into a fresh folder first, so a second copy of the same project
+            // never merges into the first; then move it to a unique name.
+            let fm = FileManager.default
+            let staging = Self.receivedFolder.appendingPathComponent(".unpacking-\(UUID().uuidString)", isDirectory: true)
+            try? fm.createDirectory(at: staging, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: staging) }
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-            p.arguments = ["-x", "-k", url.path, dest.deletingLastPathComponent().path]
+            p.arguments = ["-x", "-k", url.path, staging.path]
             try? p.run(); p.waitUntilExit()
-            if p.terminationStatus == 0 { try? FileManager.default.removeItem(at: url) }
-            let final = FileManager.default.fileExists(atPath: dest.path) ? dest : url
-            return Finished(id: f.id, kind: .file, url: final, placed: true, detail: "Unpacked to Music ▸ Logic Collab ▸ Received")
+            let items = ((try? fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent != "__MACOSX" && !$0.lastPathComponent.hasPrefix(".") }
+            guard p.terminationStatus == 0, let top = items.first else {
+                return Finished(id: f.id, kind: .file, url: url, placed: false, detail: "Couldn't unpack. The .zip is in Music ▸ Logic Collab ▸ Received")
+            }
+            let source = items.count == 1 ? top : staging
+            let dest = Self.unique(Self.receivedFolder.appendingPathComponent(Self.safe(f.name)))
+            do {
+                try fm.moveItem(at: source, to: dest)
+                try? fm.removeItem(at: url)
+            } catch {
+                return Finished(id: f.id, kind: .file, url: url, placed: false, detail: "Couldn't unpack: \(error.localizedDescription)")
+            }
+            return Finished(id: f.id, kind: .file, url: dest, placed: true, detail: "Unpacked to Music ▸ Logic Collab ▸ Received")
         case .take(let t):
             guard let heard = t.hostTimeAtFirstSample else {
                 return Finished(id: t.id, kind: .take, url: url, placed: false,

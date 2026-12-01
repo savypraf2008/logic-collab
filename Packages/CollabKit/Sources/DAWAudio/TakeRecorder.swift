@@ -15,6 +15,11 @@ public final class TakeRecorder: @unchecked Sendable {
         public var channels: Int
         public var frameCount: Int64
         public var hostTimeAtFirstSample: Double?
+
+        public init(url: URL, sampleRate: Double, channels: Int, frameCount: Int64, hostTimeAtFirstSample: Double?) {
+            self.url = url; self.sampleRate = sampleRate; self.channels = channels
+            self.frameCount = frameCount; self.hostTimeAtFirstSample = hostTimeAtFirstSample
+        }
     }
 
     /// Input channels to record, 0-based. [0] = mono input 1, [0, 1] = stereo 1+2.

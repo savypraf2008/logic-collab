@@ -67,8 +67,11 @@ final class AppSettings: ObservableObject {
         return servers
     }
 
+    /// Self-test points this at a temp folder so it never touches ~/Music.
+    static var takesFolderOverride: URL?
+
     static var takesFolder: URL {
-        let base = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first!
+        let base = takesFolderOverride ?? FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first!
             .appendingPathComponent("Logic Collab", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base

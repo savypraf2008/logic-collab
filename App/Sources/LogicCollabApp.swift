@@ -7,6 +7,9 @@ struct LogicCollabApp: App {
 
     init() {
         NSApplication.shared.appearance = NSAppearance(named: .darkAqua)
+        if CommandLine.arguments.contains("--self-test") {
+            Task { @MainActor in await SelfTest.run() }
+        }
     }
 
     var body: some Scene {
@@ -44,9 +47,7 @@ struct LogicCollabApp: App {
                 }
             }
             CommandGroup(replacing: .help) {
-                Link("Placing takes in Logic (MTC setup)",
-                     destination: URL(string: "https://github.com/savypraf2008/logic-collab/blob/main/docs/USER_GUIDE.md#placing-takes-in-logic")!)
-                Link("User guide", destination: URL(string: "https://github.com/savypraf2008/logic-collab/blob/main/docs/USER_GUIDE.md")!)
+                GuideMenuItems()
             }
         }
 
@@ -72,6 +73,11 @@ struct LogicCollabApp: App {
         }
         .defaultSize(width: 720, height: 460)
 
+        Window("How to Use Logic Collab", id: "guide") {
+            GuideWindow()
+        }
+        .defaultSize(width: 980, height: 680)
+
         Window("Mixer", id: "mixer") {
             MixerView()
                 .environmentObject(session)
@@ -81,5 +87,34 @@ struct LogicCollabApp: App {
         Settings {
             SettingsView()
         }
+    }
+}
+
+/// Help menu: "How to Use" with direct entries for hosts and guests.
+struct GuideMenuItems: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("How to Use Logic Collab") { show(.hostQuick) }
+            .keyboardShortcut("/", modifiers: [.command, .shift])
+        Divider()
+        Section("Hosting") {
+            Button("Host: Quick Setup") { show(.hostQuick) }
+            Button("Host: Detailed Setup") { show(.hostDetailed) }
+        }
+        Section("Joining") {
+            Button("Guest: Quick Setup") { show(.guestQuick) }
+            Button("Guest: Detailed Setup") { show(.guestDetailed) }
+        }
+        Divider()
+        Button("Who Needs What") { show(.whoNeedsWhat) }
+        Button("Troubleshooting") { show(.troubleshooting) }
+        Divider()
+        Link("Online User Guide", destination: URL(string: "https://github.com/savypraf2008/logic-collab/blob/main/docs/USER_GUIDE.md")!)
+    }
+
+    private func show(_ page: GuidePage) {
+        GuideState.shared.page = page
+        openWindow(id: "guide")
     }
 }

@@ -43,6 +43,12 @@ struct LobbyView: View {
         .themedWindow()
         .task {
             if AppSettings.shared.autoUpdateCheck { Updater.shared.startAutomaticChecks() }
+            // First launch: show the guide once.
+            if !UserDefaults.standard.bool(forKey: "hasSeenGuide") {
+                UserDefaults.standard.set(true, forKey: "hasSeenGuide")
+                GuideState.shared.page = .hostQuick
+                openWindow(id: "guide")
+            }
         }
         .onChange(of: session.phase) { _, phase in
             pasted = ""
@@ -90,8 +96,16 @@ struct LobbyView: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text("Wear headphones. Your mic hears your speakers otherwise.")
-                .font(.footnote).foregroundStyle(.secondary)
+            HStack {
+                Text("Wear headphones. Your mic hears your speakers otherwise.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    GuideState.shared.page = .hostQuick
+                    openWindow(id: "guide")
+                } label: { Label("New here? How to use Logic Collab", systemImage: "questionmark.circle") }
+                    .buttonStyle(.link)
+            }
 
         case .hosting:
             HostDashboard()

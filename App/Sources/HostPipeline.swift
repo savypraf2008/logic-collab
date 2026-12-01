@@ -29,7 +29,44 @@ final class HostPipeline: ScreenAudioCaptureDelegate, @unchecked Sendable {
         try await capture.start(target: .display(display), settings: settings)
     }
 
+    private var synthTimers: [DispatchSourceTimer] = []
+
+    /// Self-test: moving test frames + a quiet test tone instead of the real screen.
+    func startSynthetic() {
+        var pb: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 1280, 720, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
+        let video = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        var frame: Int64 = 0
+        video.schedule(deadline: .now(), repeating: .milliseconds(33))
+        video.setEventHandler { [weak self] in
+            guard let self, let pb else { return }
+            self.videoSource.push(pb, timestamp: CMTime(value: frame, timescale: 30)); frame += 1
+        }
+        video.resume()
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
+        let audio = DispatchSource.makeTimerSource(queue: .global(qos: .userInteractive))
+        var next = HostClock.now
+        var phase = 0.0
+        audio.schedule(deadline: .now(), repeating: .milliseconds(10))
+        audio.setEventHandler { [weak self] in
+            guard let self, self.useSCKAudio else { return }
+            let buf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 480)!
+            buf.frameLength = 480
+            for f in 0..<480 {
+                let v = Float(sin(phase)) * 0.001; phase += 0.0577
+                buf.floatChannelData![0][f] = v; buf.floatChannelData![1][f] = v
+            }
+            self.audioSender.push(buf, hostTime: next)
+            next += 0.01
+        }
+        audio.resume()
+        synthTimers = [video, audio]
+    }
+
     func stop() async {
+        synthTimers.forEach { $0.cancel() }
+        synthTimers = []
         await capture.stop()
         audioSender.reset()
     }

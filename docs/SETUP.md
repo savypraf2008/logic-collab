@@ -23,6 +23,15 @@ cd Packages/CollabKit && swift test
 - `CollabProtocolTests`: packets, invite codes, BWF writer, MTC decoding, sender continuity, player rendering through Core Audio.
 - `TransportTests/LoopbackTests`: a full host+guest session over real WebRTC in one process (handshake, control, video, 300 DAW packets, 3 MB file). It runs ICE on the loopback adapter, because the macOS firewall silently drops inbound UDP to test runners. If you run tests from a sandboxed shell, run them unsandboxed.
 
+## Full app self-test
+
+```bash
+xcodebuild -project LogicCollab.xcodeproj -scheme LogicCollab -derivedDataPath build/DerivedData build
+build/DerivedData/Build/Products/Debug/LogicCollab.app/Contents/MacOS/LogicCollab --self-test
+```
+
+Runs a real host and three guests inside the app, through the app's own session code over real WebRTC, and prints PASS/FAIL for every feature (39 checks): codes, screen, DAW audio, multi-guest + voice relay, control handoff, live input routing + delay lock, MIDI port, studio sync, cameras, mixer, files and project folders, lossless takes placed from MTC, permanent rooms (over the internet), updater, leaving. Only device edges (mic, camera, screen capture, mouse injection, BlackHole reads) are replaced by silent test signals; nothing on the Mac is touched and test files go to a temp folder. Exit code 0 = all passed.
+
 ## Signing certificate (keeps users' permissions across updates)
 
 Releases are signed with a free, self-made code-signing certificate named **Logic Collab Signing** in the release Mac's login keychain. macOS ties Screen Recording, Microphone, Camera and Accessibility grants to the signing certificate, so as long as every release uses the **same** certificate, users grant permissions once and keep them through updates. The in-app updater also refuses any update not signed by it.
