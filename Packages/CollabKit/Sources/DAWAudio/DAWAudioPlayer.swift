@@ -28,6 +28,8 @@ public final class DAWAudioPlayer: @unchecked Sendable {
         public var bufferMs: Double = 0
         public var latePackets = 0
         public var receivedPackets = 0
+        /// Packets that never arrived (gaps in sequence numbers).
+        public var lostPackets = 0
     }
     public var stats: Stats { lock.withLock { _stats } }
 
@@ -55,6 +57,7 @@ public final class DAWAudioPlayer: @unchecked Sendable {
     private var renderLeadFrames: Int64 = 1024
     private var outputLatency: Double = 0
     private var fixed = false
+    private var lastSequence: UInt32?
 
     /// - Parameters:
     ///   - channels: stream channel count to play (mono packets are copied to all).
@@ -190,6 +193,14 @@ public final class DAWAudioPlayer: @unchecked Sendable {
             let end = p.hostSampleTime + Int64(frames)
             newest = max(newest, end)
             _stats.receivedPackets += 1
+            if let last = lastSequence {
+                let gap = p.sequence &- last
+                if gap > 1 && gap < 3000 { _stats.lostPackets += Int(gap - 1) }   // ignore reorders and restarts
+                if gap < 3000 { lastSequence = p.sequence }
+                else if last &- p.sequence > 3000 { lastSequence = p.sequence }  // sender restarted
+            } else {
+                lastSequence = p.sequence
+            }
             lastArrival = now
 
             if offset == nil {

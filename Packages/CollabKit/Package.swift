@@ -10,6 +10,7 @@ let package = Package(
         .library(name: "RemoteInput", targets: ["RemoteInput"]),
         .library(name: "Transport", targets: ["Transport"]),
         .library(name: "DAWAudio", targets: ["DAWAudio"]),
+        .library(name: "Diagnostics", targets: ["Diagnostics"]),
     ],
     dependencies: [
         // Prebuilt Google libwebrtc XCFramework (arm64 + x86_64 macOS slices).
@@ -29,13 +30,20 @@ let package = Package(
         // Core Audio device list, Logic MTC listener.
         .target(name: "DAWAudio", dependencies: ["CollabProtocol"]),
 
+        // Network Check (Wi-Fi, VPN, NAT, UDP latency/jitter/loss, speed) and
+        // live connection-quality scoring.
+        .target(name: "Diagnostics", linkerSettings: [
+            .linkedFramework("CoreWLAN"), .linkedFramework("SystemConfiguration"),
+        ]),
+
         // WebRTC peer connection: screen video, talkback, data channels, invite codes.
         .target(name: "Transport", dependencies: [
             "CollabProtocol",
             .product(name: "WebRTC", package: "WebRTC"),
         ]),
 
-        .testTarget(name: "CollabProtocolTests", dependencies: ["CollabProtocol", "RemoteInput", "DAWAudio"]),
-        .testTarget(name: "TransportTests", dependencies: ["Transport", "DAWAudio", "CollabProtocol"]),
+        .testTarget(name: "CollabProtocolTests", dependencies: ["CollabProtocol", "RemoteInput", "DAWAudio", "Diagnostics"]),
+        .testTarget(name: "DiagnosticsTests", dependencies: ["Diagnostics"]),
+        .testTarget(name: "TransportTests", dependencies: ["Transport", "DAWAudio", "CollabProtocol", "Diagnostics"]),
     ]
 )

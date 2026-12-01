@@ -70,6 +70,7 @@ struct LobbyView: View {
                 Text("Free peer-to-peer sessions for Logic Pro").foregroundStyle(.secondary)
             }
             Spacer()
+            Button("Network Check") { openWindow(id: "network") }
             Button("Cameras") { openWindow(id: "cameras") }
             if session.phase != .lobby {
                 Button("Mixer") { openWindow(id: "mixer") }
@@ -240,6 +241,11 @@ struct ParticipantCard: View {
                     .buttonStyle(.plain).help("Remove")
             }
 
+            if p.state == .connected {
+                QualityBadge(quality: p.quality)
+                if let advice = p.quality?.advice { Text(advice).font(.caption).foregroundStyle(.yellow) }
+            }
+
             if let code = p.inviteCode {
                 Text("1. Send this invite code to them:").font(.callout)
                 CodeBox(code: code)
@@ -316,6 +322,10 @@ struct GuestDashboard: View {
                 if let rtt = session.participants.first?.rttMs { Text("\(Int(rtt)) ms round trip").foregroundStyle(.secondary) }
                 Spacer()
                 Button("Show screen") { openWindow(id: "viewer") }
+            }
+            QualityBadge(quality: session.participants.first?.quality)
+            if let advice = session.participants.first?.quality?.advice {
+                Text(advice).font(.caption).foregroundStyle(.yellow)
             }
 
             GroupBox("My instrument / mic") {

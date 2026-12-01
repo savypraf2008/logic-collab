@@ -147,11 +147,12 @@ private struct Tip: View {
 private struct HostQuick: View {
     var body: some View {
         PageTitle(title: "Host: quick setup", subtitle: "You have the Logic project open. About 2 minutes the first time.")
-        Step(n: 1, title: "Put on headphones", detail: "Otherwise your mic picks up your speakers and everyone hears an echo.")
-        Step(n: 2, title: "Click Host", detail: "Allow **Screen & System Audio Recording** when asked (use **Open Settings**, turn Logic Collab on, then **Quit & Reopen**). Allow the **Microphone** too.")
-        Step(n: 3, title: "Invite someone", detail: "Click **Invite someone** and send the code that starts with **LCI1-** over iMessage, WhatsApp or email. Or open a **Permanent room** from the main screen and send its link once; then nobody swaps codes again.")
-        Step(n: 4, title: "Paste their response", detail: "They send back a code starting with **LCR1-**. Paste it next to their name and click **Connect**. Allow **incoming network connections** if macOS asks.")
-        Step(n: 5, title: "Make music", detail: "They now see your screen and hear Logic. Talk through your mics. Press **Record lossless take** to record them in full quality on their Mac; the WAV comes to you.")
+        Step(n: 1, title: "Check your connection", detail: "**Session ▸ Network Check…** tells you in 10 seconds if your internet is ready and how many guests you can host. Ask your guest to run it too.")
+        Step(n: 2, title: "Put on headphones", detail: "Otherwise your mic picks up your speakers and everyone hears an echo.")
+        Step(n: 3, title: "Click Host", detail: "Allow **Screen & System Audio Recording** when asked (use **Open Settings**, turn Logic Collab on, then **Quit & Reopen**). Allow the **Microphone** too.")
+        Step(n: 4, title: "Invite someone", detail: "Click **Invite someone** and send the code that starts with **LCI1-** over iMessage, WhatsApp or email. Or open a **Permanent room** from the main screen and send its link once; then nobody swaps codes again.")
+        Step(n: 5, title: "Paste their response", detail: "They send back a code starting with **LCR1-**. Paste it next to their name and click **Connect**. Allow **incoming network connections** if macOS asks.")
+        Step(n: 6, title: "Make music", detail: "They now see your screen and hear Logic. Talk through your mics. Press **Record lossless take** to record them in full quality on their Mac; the WAV comes to you.")
         Tip(text: "Want to record them live onto a Logic track, hear them in time with the music, or let them play your instruments over MIDI? See **Detailed setup**.")
     }
 }
@@ -214,7 +215,7 @@ private struct HostDetailed: View {
 private struct GuestQuick: View {
     var body: some View {
         PageTitle(title: "Guest: quick setup", subtitle: "You don't need Logic or any other software. About 1 minute.")
-        Step(n: 1, title: "Headphones on, instrument plugged in", detail: "Connect your audio interface, mic or MIDI keyboard before you join.")
+        Step(n: 1, title: "Headphones on, instrument plugged in", detail: "Connect your audio interface, mic or MIDI keyboard before you join. Run **Session ▸ Network Check…** once to make sure your internet is ready.")
         Step(n: 2, title: "Click Join", detail: "Paste the **LCI1-** code the host sent you and click **Create my response code**. Got a **room link** instead? Just open it, or paste it here.")
         Step(n: 3, title: "Send your response", detail: "Copy the **LCR1-** code and send it back to the host. When they paste it, you're connected and their screen opens. Allow the **Microphone** and **incoming connections** if asked.")
         Step(n: 4, title: "Pick your interface", detail: "Under **My instrument / mic**, choose your interface and the input buttons (1, 2, …) you're plugged into.")
@@ -283,6 +284,10 @@ private struct WhoNeedsWhat: View {
 private struct Troubleshooting: View {
     var body: some View {
         PageTitle(title: "Troubleshooting", subtitle: "The usual fixes.")
+        Topic(title: "Check your network first", icon: "network", lines: [
+            "**Session ▸ Network Check…** tests Wi-Fi vs cable, VPNs, whether direct connections work, latency, jitter, packet loss and speed, and tells you what to fix.",
+            "During a session, each person has a **connection light**: green = good, yellow = some delay or loss, red = unstable. Hover it for details. The control-bar dot shows the worst one.",
+        ])
         Topic(title: "Can't connect", icon: "wifi.exclamationmark", lines: [
             "Both people click **Leave** and swap fresh codes (each code works once).",
             "Campus or office Wi-Fi, a VPN, or a phone hotspot often blocks direct connections: try home Wi-Fi, or add a TURN server in Settings on both Macs.",

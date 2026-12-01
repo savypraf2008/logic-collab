@@ -32,6 +32,8 @@ struct LogicCollabApp: App {
                 }
             }
             CommandMenu("Session") {
+                NetworkCheckMenuItem()
+                Divider()
                 Button(session.studioSync ? "Turn Studio Sync Off" : "Turn Studio Sync On") { session.toggleStudioSync() }
                     .keyboardShortcut("y", modifiers: [.command, .option, .control])
                     .disabled(session.phase != .hosting)
@@ -72,6 +74,11 @@ struct LogicCollabApp: App {
                 .environmentObject(session)
         }
         .defaultSize(width: 720, height: 460)
+
+        Window("Network Check", id: "network") {
+            NetworkCheckWindow()
+        }
+        .defaultSize(width: 620, height: 720)
 
         Window("How to Use Logic Collab", id: "guide") {
             GuideWindow()
@@ -116,5 +123,13 @@ struct GuideMenuItems: View {
     private func show(_ page: GuidePage) {
         GuideState.shared.page = page
         openWindow(id: "guide")
+    }
+}
+
+struct NetworkCheckMenuItem: View {
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Button("Network Check…") { openWindow(id: "network") }
+            .keyboardShortcut("n", modifiers: [.command, .option])
     }
 }

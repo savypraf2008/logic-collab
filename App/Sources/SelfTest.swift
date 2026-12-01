@@ -2,6 +2,7 @@ import AppKit
 import CollabProtocol
 import CoreMIDI
 import DAWAudio
+import Diagnostics
 import Foundation
 import Transport
 import WebRTC
@@ -107,6 +108,15 @@ enum SelfTest {
         _ = await until(5) { ben.selfTestRelayCount > 20 }
         check("Ana's voice relayed to Ben via host", ben.selfTestRelayCount > 20, "\(ben.selfTestRelayCount) packets")
         check("Guest mixer lists other guest", ben.mixer.contains { $0.label == "Ana's voice" }, ben.mixer.map(\.label).joined(separator: ", "))
+
+        // 3b. Live connection lights
+        _ = await until(8) { host.participants.allSatisfy { $0.quality?.rttMs != nil } && ana.participants.first?.quality?.rttMs != nil }
+        let hq = host.participants.compactMap(\.quality)
+        check("Connection light for each guest (host side)", hq.count == 2 && hq.allSatisfy { $0.level == .good },
+              hq.map { $0.summary }.joined(separator: " | "))
+        let aq = ana.participants.first?.quality
+        check("Connection light on guest side", aq?.level == .good, aq?.summary ?? "-")
+        check("Control-bar light = worst connection", host.worstQuality != nil)
 
         // 4. Remote control
         host.toggleControl(for: p1.id)
@@ -246,6 +256,12 @@ enum SelfTest {
         } else {
             check("Permanent room opened", false)
         }
+
+        // 13b. Network Check (no speed test, to keep the self-test light)
+        let report = await NetworkCheck.run(includeSpeed: false)
+        let titles = report.items.map(\.title)
+        check("Network Check runs", ["Connection", "VPN", "Direct connections", "Latency to the internet", "Jitter", "Packet loss"].allSatisfy(titles.contains),
+              report.items.map { "\($0.title): \($0.verdict.label)" }.joined(separator: ", "))
 
         // 14. Updater
         await Updater.shared.check(userInitiated: true)

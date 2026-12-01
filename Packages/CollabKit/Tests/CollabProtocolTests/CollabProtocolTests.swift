@@ -252,3 +252,17 @@ extension CollabProtocolTests {
         wait(for: [done], timeout: 30)
     }
 }
+
+extension CollabProtocolTests {
+    /// Dropouts are counted from gaps in packet sequence numbers.
+    func testPlayerCountsLostPackets() {
+        let player = DAWAudioPlayer()
+        let t = Int64(HostClock.now * 48000)
+        for seq: UInt32 in [0, 1, 2, 5, 6, 10] {   // 3,4 and 7,8,9 lost
+            player.receive(AudioPacket(sequence: seq, hostSampleTime: t + Int64(seq) * 160, sampleRate: 48000, channels: 1,
+                                       format: .pcm16, samples: [Float](repeating: 0, count: 160)).encoded())
+        }
+        XCTAssertEqual(player.stats.lostPackets, 5)
+        XCTAssertEqual(player.stats.receivedPackets, 6)
+    }
+}

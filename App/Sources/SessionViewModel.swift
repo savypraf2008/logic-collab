@@ -3,6 +3,7 @@ import AVFoundation
 import CollabProtocol
 import Combine
 import DAWAudio
+import Diagnostics
 import Foundation
 import HostCapture
 import os
@@ -28,6 +29,8 @@ struct Participant: Identifiable, Equatable {
     var dropped = 0
     var midiActive = false
     var midiPort: String?
+    /// Live connection light (green / yellow / red).
+    var quality: ConnectionQuality?
 }
 
 /// A channel in the built-in mixer (local listening levels only).
@@ -53,6 +56,8 @@ final class PeerLink {
     var live: LiveInputReceiver?
     var midiOut: MIDIVirtualSource?
     var delay = DelayLock()
+    /// Audio counters at the last quality update (for per-second loss rates).
+    var lastAudio: (received: Int, missed: Int)?
 
     init(id: String, slot: Int, peer: PeerSession) {
         self.id = id
@@ -1328,6 +1333,30 @@ extension SessionViewModel: PeerSessionDelegate {
     func peerSession(_ session: PeerSession, didReceiveFileChunk data: Data) {
         guard let link = link(for: session) else { return }
         receiveChunk(data, from: link)
+    }
+
+    func peerSession(_ session: PeerSession, didUpdateLinkStats stats: PeerSession.LinkStats) {
+        guard let link = link(for: session) else { return }
+        // Audio we receive from this person: guest side = host's DAW stream,
+        // host side = that guest's live input (if they're sending it).
+        var audioLoss = 0.0
+        let counters: DAWAudioPlayer.Stats? = role == .guest ? player?.stats : link.live?.logicFeed.stats
+        if let c = counters {
+            let missed = c.lostPackets + c.latePackets
+            if let prev = link.lastAudio {
+                let dm = max(0, missed - prev.missed), dr = max(0, c.receivedPackets - prev.received)
+                if dm + dr > 0 { audioLoss = Double(dm) / Double(dm + dr) * 100 }
+            }
+            link.lastAudio = (c.receivedPackets, missed)
+        }
+        let q = ConnectionQuality(rttMs: stats.rttMs, videoLossPercent: stats.videoLossPercent,
+                                  audioLossPercent: audioLoss, relayed: stats.relayed)
+        updateParticipant(link.id) { $0.quality = q }
+    }
+
+    /// Worst connection right now (for the control-bar light).
+    var worstQuality: ConnectionQuality? {
+        participants.filter { $0.state == .connected }.compactMap(\.quality).max { $0.level < $1.level }
     }
 
     func peerSession(_ session: PeerSession, didUpdateRTT ms: Double) {

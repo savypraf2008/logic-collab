@@ -28,6 +28,8 @@ final class LoopbackTests: XCTestCase {
         func peerSession(_ s: PeerSession, didReceiveDAWAudio d: Data) { lock.withLock { audio.append(d) } }
         func peerSession(_ s: PeerSession, didReceiveFileChunk d: Data) { file.append(d) }
         func peerSession(_ s: PeerSession, didUpdateRTT ms: Double) {}
+        var linkStats: [PeerSession.LinkStats] = []
+        func peerSession(_ s: PeerSession, didUpdateLinkStats st: PeerSession.LinkStats) { linkStats.append(st) }
         var guestAudio: [Data] = []
         func peerSession(_ s: PeerSession, didReceiveGuestAudio d: Data) { lock.withLock { guestAudio.append(d) } }
         func peerSession(_ s: PeerSession, didReceiveVoice d: Data) { onVoiceForward?(d) }
@@ -137,6 +139,10 @@ final class LoopbackTests: XCTestCase {
         try await guest.sendFile(url) { _ in }
         try await waitUntil(30) { hostEvents.file.count >= payload.count }
         XCTAssertEqual(hostEvents.file, payload)
+        try await waitUntil(5) { hostEvents.linkStats.contains { $0.rttMs != nil } }
+        let ls = try XCTUnwrap(hostEvents.linkStats.last { $0.rttMs != nil })
+        XCTAssertFalse(ls.relayed, "direct connection")
+        print("link stats: rtt \(ls.rttMs ?? -1) ms, video loss \(ls.videoLossPercent)%, relayed \(ls.relayed)")
         print("file: 3 MB in \(String(format: "%.2f", Date().timeIntervalSince(started))) s")
 
         try await waitUntil(5) { guestEvents.video != nil }

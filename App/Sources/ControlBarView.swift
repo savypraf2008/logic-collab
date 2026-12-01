@@ -9,7 +9,9 @@ struct ControlBarView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Circle().fill(statusColor).frame(width: 8, height: 8)
+            Circle().fill(statusColor).frame(width: 9, height: 9)
+                .shadow(color: statusColor.opacity(0.8), radius: 4)
+                .help(session.worstQuality.map { "Connection: \($0.summary)" + ($0.advice.map { "\n\($0)" } ?? "") } ?? "Not connected yet")
             if let ms = session.participants.compactMap(\.rttMs).max() {
                 Text("\(Int(ms)) ms").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
@@ -70,7 +72,7 @@ struct ControlBarView: View {
 
     private var statusColor: Color {
         let states = session.participants.map(\.state)
-        if states.contains(.connected) { return .green }
+        if states.contains(.connected) { return session.worstQuality.map { color($0) } ?? .green }
         if states.contains(.failed) { return .red }
         return .yellow
     }

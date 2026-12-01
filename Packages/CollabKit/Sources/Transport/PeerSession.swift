@@ -17,6 +17,8 @@ public protocol PeerSessionDelegate: AnyObject {
     /// Called on a WebRTC thread — keep it fast.
     func peerSession(_ session: PeerSession, didReceiveVoice data: Data)
     func peerSession(_ session: PeerSession, didUpdateRTT ms: Double)
+    /// Every second: video loss (both directions) and whether we're relayed.
+    func peerSession(_ session: PeerSession, didUpdateLinkStats stats: PeerSession.LinkStats)
 }
 
 /// One RTCPeerConnection carrying everything:
@@ -28,6 +30,12 @@ public protocol PeerSessionDelegate: AnyObject {
 /// exchanged as `InviteCode` text. We wait for ICE gathering to finish before
 /// producing a code, so each side's code already contains all its candidates.
 public final class PeerSession: NSObject {
+    public struct LinkStats: Sendable, Equatable {
+        public var rttMs: Double?
+        public var videoLossPercent: Double
+        public var relayed: Bool
+    }
+
     public enum State: String, Sendable {
         case new, waitingForResponse, connecting, connected, disconnected, failed
     }
@@ -46,6 +54,7 @@ public final class PeerSession: NSObject {
     public private(set) var cameraMid: String?
     private var channels: [DataChannelLabel: RTCDataChannel] = [:]
     private var statsTimer: Timer?
+    private var lastVideoCounts: (lost: Int, received: Int)?
     private var gatheringContinuation: CheckedContinuation<Void, Never>?
 
     public static let factory: RTCPeerConnectionFactory = {
@@ -298,12 +307,36 @@ public final class PeerSession: NSObject {
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.pc.statistics { report in
-                for stat in report.statistics.values where stat.type == "candidate-pair" {
-                    if stat.values["nominated"] as? Bool == true,
-                       let rtt = (stat.values["currentRoundTripTime"] as? NSNumber)?.doubleValue {
-                        self.notify { $0.peerSession(self, didUpdateRTT: rtt * 1000) }
+                let all = report.statistics
+                var rtt: Double?
+                var relayed = false
+                var lost = 0, received = 0
+                var remoteFraction = 0.0
+                for stat in all.values {
+                    let v = stat.values
+                    switch stat.type {
+                    case "candidate-pair" where v["nominated"] as? Bool == true && (v["state"] as? String) == "succeeded":
+                        if let r = (v["currentRoundTripTime"] as? NSNumber)?.doubleValue { rtt = r * 1000 }
+                        for key in ["localCandidateId", "remoteCandidateId"] {
+                            if let id = v[key] as? String, (all[id]?.values["candidateType"] as? String) == "relay" { relayed = true }
+                        }
+                    case "inbound-rtp" where (v["kind"] as? String) == "video":
+                        lost += (v["packetsLost"] as? NSNumber)?.intValue ?? 0
+                        received += (v["packetsReceived"] as? NSNumber)?.intValue ?? 0
+                    case "remote-inbound-rtp" where (v["kind"] as? String) == "video":
+                        remoteFraction = max(remoteFraction, ((v["fractionLost"] as? NSNumber)?.doubleValue ?? 0) * 100)
+                    default: break
                     }
                 }
+                var inboundLoss = 0.0
+                if let prev = self.lastVideoCounts {
+                    let dl = max(0, lost - prev.lost), dr = max(0, received - prev.received)
+                    if dl + dr > 0 { inboundLoss = Double(dl) / Double(dl + dr) * 100 }
+                }
+                self.lastVideoCounts = (lost, received)
+                let stats = LinkStats(rttMs: rtt, videoLossPercent: max(inboundLoss, remoteFraction), relayed: relayed)
+                if let rtt { self.notify { $0.peerSession(self, didUpdateRTT: rtt) } }
+                self.notify { $0.peerSession(self, didUpdateLinkStats: stats) }
             }
         }
     }

@@ -159,6 +159,7 @@ extension BlackHoleTests {
         let dawMonitor = try player(channel: 0)    // "Logic" (host DAW, delayed)
         let guestMonitor = try player(channel: 2)  // "guest singing on the beat"
         defer { dawMonitor.stop(); guestMonitor.stop() }
+        Thread.sleep(forTimeInterval: 0.5)   // let BlackHole settle after the previous test's engines stop
         try rec.start()          // after the players own the device (see testRecorderSurvives…)
         let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
         defer { _ = recKeep }
@@ -177,7 +178,7 @@ extension BlackHoleTests {
         dawMonitor.setFixedDelay(0.4); guestMonitor.setFixedDelay(0.4)
         var t = start + 240, seq: UInt32 = 1
         var guestQueue: [(Double, Data)] = []
-        let end = HostClock.now + 1.4
+        let end = HostClock.now + 1.8
         while HostClock.now < end {
             let now = HostClock.now
             while t < Int64(now * 48000) + 480 {
