@@ -1,0 +1,67 @@
+# XcodeGen spec — run `xcodegen generate` (or scripts/bootstrap.sh) to create LogicCollab.xcodeproj.
+# The .xcodeproj is generated and git-ignored; edit this file instead.
+name: LogicCollab
+options:
+  bundleIdPrefix: com.logiccollab
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ARCHS: "$(ARCHS_STANDARD)"   # Universal (arm64 + x86_64) in Release
+    DEVELOPMENT_TEAM: ""          # set your Apple Developer Team ID for signing/notarization
+
+packages:
+  CollabKit:
+    path: Packages/CollabKit
+
+targets:
+  LogicCollab:
+    type: application
+    platform: macOS
+    sources:
+      - App/Sources
+      - App/Resources
+    dependencies:
+      - package: CollabKit
+        product: CollabProtocol
+      - package: CollabKit
+        product: HostCapture
+      - package: CollabKit
+        product: RemoteInput
+      - package: CollabKit
+        product: Transport
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Logic Collab
+        LSApplicationCategoryType: public.app-category.music
+        LSMinimumSystemVersion: "14.0"
+        NSMicrophoneUsageDescription: Logic Collab uses your microphone for talkback with your collaborator.
+        NSCameraUsageDescription: Logic Collab can share your webcam with your collaborator.
+        NSScreenCaptureUsageDescription: Logic Collab shares your screen and DAW audio with your collaborator.
+        NSAppleEventsUsageDescription: Logic Collab lets your collaborator control this Mac when you allow it.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.logiccollab.join
+            CFBundleURLSchemes: [logiccollab]
+    entitlements:
+      path: App/LogicCollab.entitlements
+      properties:
+        # NOT sandboxed: CGEvent posting into other apps and event taps are
+        # blocked inside the App Sandbox. Ship via Developer ID + notarization.
+        com.apple.security.app-sandbox: false
+        com.apple.security.device.audio-input: true
+        com.apple.security.device.camera: true
+        com.apple.security.network.client: true
+        com.apple.security.network.server: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.logiccollab.app
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"   # ad-hoc for local dev; Developer ID for distribution
+        COMBINE_HIDPI_IMAGES: YES

@@ -1,0 +1,35 @@
+// swift-tools-version:5.10
+import PackageDescription
+
+let package = Package(
+    name: "CollabKit",
+    platforms: [.macOS(.v14)],
+    products: [
+        .library(name: "CollabProtocol", targets: ["CollabProtocol"]),
+        .library(name: "HostCapture", targets: ["HostCapture"]),
+        .library(name: "RemoteInput", targets: ["RemoteInput"]),
+        .library(name: "Transport", targets: ["Transport"]),
+    ],
+    dependencies: [
+        // Prebuilt Google libwebrtc XCFramework (arm64 + x86_64 macOS slices).
+        .package(url: "https://github.com/stasel/WebRTC.git", .upToNextMajor(from: "158.0.0")),
+    ],
+    targets: [
+        // Pure Swift: wire messages for signaling + the control data channel. No platform deps.
+        .target(name: "CollabProtocol"),
+
+        // ScreenCaptureKit: 60 FPS window/display video + system/app audio.
+        .target(name: "HostCapture", dependencies: ["CollabProtocol"]),
+
+        // CoreGraphics CGEvent injection, Accessibility permission, host-override monitor.
+        .target(name: "RemoteInput", dependencies: ["CollabProtocol"]),
+
+        // WebRTC peer connections, tracks, data channels, signaling client.
+        .target(name: "Transport", dependencies: [
+            "CollabProtocol",
+            .product(name: "WebRTC", package: "WebRTC"),
+        ]),
+
+        .testTarget(name: "CollabProtocolTests", dependencies: ["CollabProtocol", "RemoteInput"]),
+    ]
+)
