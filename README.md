@@ -17,7 +17,9 @@ No servers, no accounts, no subscriptions: two people swap a pair of text codes 
 | People | Host + up to **4 guests**; guests hear each other's talkback via the host |
 | Screen | ScreenCaptureKit 60 FPS → H.264, guest viewer window |
 | DAW audio | Lossless 16/24-bit PCM or bit-exact **32-bit float**, adaptive jitter buffer |
-| Mixer | Per-source level, **mute, solo**, meters; zero-latency self-monitoring for guests |
+| Mixer | Per-source level, **mute, solo**, meters |
+| In-sync monitoring | Guests hear themselves instantly on the music; host **studio sync** plays Logic and every guest lined up (measured 0.00 ms apart) |
+| Cameras | Webcams both ways for everyone, grid window + picture-in-picture |
 | Talkback | Mic both ways with echo cancellation, mute, push-to-talk |
 | Remote control | Mouse, scroll, keyboard + shortcuts; request/grant; host's mouse instantly takes over |
 | Live into Logic | Each guest's interface inputs (up to 4 each) on their own BlackHole inputs, plus their **MIDI controller** as a Logic MIDI port, at one locked, displayed delay |

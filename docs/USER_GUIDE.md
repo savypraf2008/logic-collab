@@ -26,20 +26,49 @@ Everyone should wear **headphones**.
 - **Remote control (editing the host's Logic)**: host clicks **Give control** next to a person (or leaves *Accept control requests* on and they click **Request control**). Their mouse, scroll and shortcuts (Cmd/Opt/Ctrl/Shift) go to the host's Mac. The host moving their own mouse takes control back. One person at a time.
 - **Files**: drop stems, bounces or a whole Logic project (folders are zipped and unzipped automatically) on *Takes & files*. Host → every guest; guest → host. Received files land in `~/Music/Logic Collab/Received/`.
 
-## Monitoring: who hears what, and when
+## Cameras
 
-Sound takes time to cross the internet (roughly 80–200 ms one way to India or Australia, plus a small buffer). The app is built around that:
+Click the camera button on the control bar (or the switch in **Cameras**). Everyone's webcam shows in the Cameras window; guests also see the host's camera in the corner of the screen view. Cameras are capped at ~0.9 Mbit/s so audio and the screen share keep priority.
+
+## Monitoring: hearing everything in time
+
+Sound takes ~80–200 ms each way to India/Australia. The app hides that from the people who matter at each moment:
+
+**Guest (the one performing):** keep **Hear myself instantly, in time with the music** on (default). The music arrives from the host; your own voice/instrument plays back on your Mac in a few ms, so music + you are in time with each other, and the host is told exactly which moment of the music you heard. If your interface has a direct-monitor knob, use that instead and switch this off. Never monitor yourself through the host: you'd hear yourself ~0.5 s late.
+
+**Host: Studio sync** (metronome button on the bar, or the panel in the main window). Normally you'd hear Logic live and the guest ~0.5 s late. With studio sync on:
+1. Logic plays into **BlackHole 2ch**, so you don't hear it directly.
+2. The app streams that to guests and plays it to *your* headphones delayed by exactly the slowest guest's lag.
+3. Each guest's live audio is played at that same delay.
+
+Result: you hear the beat and their performance **together, like they're in the room**, about 0.3–0.6 s after Logic's playhead. (Measured on a Mac: guest note vs. DAW beat came out 0.00 ms apart.)
+
+Logic setup for studio sync: *Settings ▸ Audio ▸ Devices* → **Output Device: BlackHole 2ch**, **Input Device: BlackHole 16ch** (or an Aggregate Device with your interface + BlackHole 16ch). Your headphones stay as the Mac's normal output.
+
+Trade-off: while it's on, Logic's transport and any knob you turn are heard ~0.5 s late. Use it for tracking and listening with the guest; turn it off for detailed editing. Recordings aren't affected either way.
 
 | Who | Hears | Delay |
 |---|---|---|
-| **Guest** | Host's DAW | ~100–250 ms behind the host. The guest doesn't notice: the music is simply what they play along to. |
-| **Guest** | **Themselves** | **~0 ms**, via their interface's *direct monitoring* switch, or *Me (input monitor)* in the Mixer (~5–10 ms, all on their own Mac). **Never through the host.** |
-| **Host** | The guest's live playing | One full round trip late (≈2× the above), so it sounds slightly behind the beat. That's physics; the *recording* is corrected (below). |
-| Everyone | Talking | Like a phone call: short pauses between turns. |
+| Guest | Music + themselves | In time with each other (music ~100–250 ms behind the host's Logic, unnoticeable) |
+| Host, studio sync **on** | Music + guests | In time with each other, ~0.3–0.6 s behind Logic's playhead |
+| Host, studio sync off | Music live, guests late | Guests ~0.4–0.6 s behind the beat |
+| Everyone | Talking | Like a phone call |
 
-So the guest plays **in time with what they hear**, and the app knows exactly what they heard (every audio packet carries the host's clock). That's why recordings can be put back exactly on the beat, even though the host hears them late live.
+## 3b. Recording guests live, straight into Logic (audio + MIDI)
 
-**Guest rule of thumb:** headphones, direct monitoring on, and keep the host's DAW in your mix. Don't ask the host to monitor you through Logic: you'd hear yourself echo ~half a second late. The host should turn *Input Monitoring* off on guest tracks.
+Each guest's instrument/mic streams losslessly into the host's Logic as an ordinary input, and their MIDI controller shows up as a MIDI input, so you record them on normal tracks.
+
+**Host, one time:** install the free BlackHole virtual audio devices: `brew install --cask blackhole-16ch` (every guest gets their own inputs: guest 1 → 1–4, guest 2 → 5–8, guest 3 → 9–12, guest 4 → 13–16) and `brew install --cask blackhole-2ch` (for studio sync).
+
+**Host, in Logic:**
+1. *Settings ▸ Audio ▸ Devices* → **Input Device: BlackHole 16ch** (or an Aggregate Device with your interface + BlackHole 16ch; Logic's input numbers then shift by your interface's input count).
+2. One audio track per guest, input as shown next to their name in the app (e.g. *BlackHole 16ch inputs 5–6*). Record-enable it.
+3. **MIDI**: when a guest turns on *Send my MIDI controller*, a port named **Logic Collab – <name>** appears. Use it on a software-instrument track (or leave the track on *All*).
+4. Turn **off** Input Monitoring on guest tracks (use studio sync or the mixer to hear them).
+
+**Guest:** pick the interface and the inputs to send (up to 4 live; use an Aggregate Device in Audio MIDI Setup to combine interfaces), then turn on **Send live into …'s DAW** and/or **Send my MIDI controller**.
+
+**Fixing the delay in the recording:** a guest's audio and MIDI reach Logic late by one exact amount, locked after 3 seconds and shown next to their name, e.g. *"arrives exactly 430 ms late → set Region ▸ Delay to −430 ms"*. After recording, select that guest's region(s) and type it into the Region inspector's **Delay** (audio and MIDI regions). It stays constant all session unless you press *Re-measure*. For the cleanest result, also press **Record lossless take**: it records on the guest's Mac (no network glitches) and is placed automatically.
 
 ## 4. Recording a guest take
 
