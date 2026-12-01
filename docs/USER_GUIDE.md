@@ -10,6 +10,8 @@ Send the zip from `scripts/package.sh` (Google Drive, Dropbox, WeTransfer, a Git
 
 Everyone should wear **headphones**.
 
+**Updates:** Logic Collab checks GitHub for new versions when it opens (and every 6 hours). When one is out, a banner appears: click **Install & Restart** and it replaces itself in place, so you keep one app at the same location. You can also use *Logic Collab ▸ Check for Updates…*. Because the app is free and not signed with a paid certificate, macOS may ask for Screen Recording / Microphone / Accessibility permission again after an update.
+
 ## 2. Connect
 
 **Quick (codes):** Host → **Invite someone** → send the `LCI1-…` code; the guest clicks **Join**, pastes it, sends back the `LCR1-…` response; the host pastes it next to that person → **Connect**. Repeat **Invite someone** for up to **4 guests**.

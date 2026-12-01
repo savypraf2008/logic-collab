@@ -26,6 +26,9 @@ final class AppSettings: ObservableObject {
     /// host's headphones (makes studio sync a one-click switch).
     @AppStorage("routeLogicThroughApp") var routeLogicThroughApp: Bool = false
 
+    /// Look for new versions on launch and every 6 hours.
+    @AppStorage("autoUpdateCheck") var autoUpdateCheck: Bool = true
+
     /// Guest takes as 32-bit float WAV (default 24-bit).
     @AppStorage("takeFloat32") var takeFloat32: Bool = false
 

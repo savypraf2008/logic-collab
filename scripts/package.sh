@@ -33,6 +33,12 @@ cp docs/RECIPIENT_README.txt "$OUT/READ ME FIRST.txt"
 (cd dist && ditto -c -k --keepParent "LogicCollab-$VERSION" "LogicCollab-$VERSION.zip")
 rm -rf "$OUT"
 
+# Keep build products out of Spotlight / "Open With" so the Mac only ever
+# knows about the one installed copy.
+touch build/.metadata_never_index
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+find build -maxdepth 6 -name "*.app" -prune -exec "$LSREG" -u {} \; 2>/dev/null || true
+
 echo
 echo "✓ dist/LogicCollab-$VERSION.zip ($(du -h "dist/LogicCollab-$VERSION.zip" | cut -f1))"
 echo "  Send it with Google Drive, Dropbox, WeTransfer, a GitHub Release, etc."

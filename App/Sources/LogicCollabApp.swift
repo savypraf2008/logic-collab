@@ -23,6 +23,11 @@ struct LogicCollabApp: App {
         .handlesExternalEvents(matching: ["room"])
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") {
+                    Task { await Updater.shared.check(userInitiated: true) }
+                }
+            }
             CommandMenu("Session") {
                 Button(session.studioSync ? "Turn Studio Sync Off" : "Turn Studio Sync On") { session.toggleStudioSync() }
                     .keyboardShortcut("y", modifiers: [.command, .option, .control])

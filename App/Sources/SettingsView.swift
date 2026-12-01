@@ -8,6 +8,9 @@ struct SettingsView: View {
         Form {
             Section("You") {
                 TextField("Display name", text: settings.$displayName)
+                Toggle("Check for updates automatically", isOn: settings.$autoUpdateCheck)
+                Text("Version \(Updater.shared.currentVersion). Updates install over this copy; you never get a second app.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
 
             Section {

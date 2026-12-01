@@ -12,6 +12,7 @@ struct LobbyView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                UpdateBanner()
                 header
                 if let error = session.errorMessage {
                     HStack(alignment: .top) {
@@ -27,6 +28,9 @@ struct LobbyView: View {
         }
         .frame(minWidth: 620, minHeight: 520)
         .themedWindow()
+        .task {
+            if AppSettings.shared.autoUpdateCheck { Updater.shared.startAutomaticChecks() }
+        }
         .onChange(of: session.phase) { _, phase in
             pasted = ""
             if phase == .guestInSession || phase == .hosting { openWindow(id: "control-bar") }
