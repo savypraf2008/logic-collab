@@ -18,7 +18,7 @@ No servers, no accounts, no subscriptions: swap a pair of text codes (or share a
 | Connect | Copy/paste codes, or **permanent rooms** with a fixed shareable link (encrypted rendezvous, no server of our own); STUN, optional TURN |
 | People | Host + up to **4 guests**; guests hear each other's talkback via the host |
 | Screen | ScreenCaptureKit 60 FPS → H.264, guest viewer window |
-| DAW audio | Lossless 16/24-bit PCM or bit-exact **32-bit float**, adaptive jitter buffer |
+| DAW audio | **Automatic quality**: lossless 24/16-bit or **Opus 256k** on slow uploads, adapting live (screen bitrate yields first); bit-exact 32-bit float option |
 | Mixer | Per-source level, **mute, solo**, meters |
 | In-sync monitoring | Guests hear themselves instantly on the music; host **studio sync** plays Logic and every guest lined up (measured 0.00 ms apart), switched instantly with a button or **⌃⌥⌘Y** from inside Logic |
 | Cameras | Webcams both ways for everyone, any camera (built-in, USB, iPhone, Iriun/Camo/OBS) switchable live, grid window + picture-in-picture |
@@ -33,7 +33,7 @@ Guests need only the app and headphones: no Logic, no BlackHole. Their interface
 
 Not included: DAW plug-in versions (VST3/AU/AAX). System audio capture already streams exactly what Logic outputs. AAX requires Avid's paid developer program.
 
-**Tested:** 31 package tests (including hardware checks on BlackHole and a room rendezvous over the internet) plus a 39-check in-app self-test (`--self-test`) covering every feature end to end. See [docs/SETUP.md](docs/SETUP.md).
+**Tested:** 42 package tests (including hardware checks on BlackHole and a room rendezvous over the internet) plus a 46-check in-app self-test (`--self-test`) covering every feature end to end. See [docs/SETUP.md](docs/SETUP.md).
 
 How it works, including why takes line up despite 300 ms of latency: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

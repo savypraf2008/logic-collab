@@ -40,6 +40,14 @@ Everyone should wear **headphones**.
 
 A guest's app reads their audio interface/mic and MIDI controller directly and streams them to the host. On the host's Mac they appear as BlackHole inputs and a MIDI port named *Logic Collab – <guest>*, so the guest plays and records into the host's Logic without owning Logic. Lossless takes are recorded by the app itself on the guest's Mac.
 
+## Audio quality on slow connections
+
+Settings ▸ Audio quality defaults to **Automatic**. It starts from your last Network Check (24-bit lossless on fast uploads, 16-bit on medium, Opus on slow), and while you play it listens to how much audio the other side is missing:
+- dropouts → it lowers that person's **screen-share bitrate first** (audio matters more), then steps audio down 24-bit → 16-bit → **Opus 256k** (about 10× smaller, near-transparent);
+- 45 s clean → it steps back up.
+
+The control-bar tooltip and each person's card show what's being sent (e.g. *Logic audio: Opus 256k (auto)*). Opus keeps the exact same timing as lossless audio, so studio sync, the Region Delay number and take placement all still line up. For studio-perfect files, use **Record lossless take**, which never goes over the network as Opus.
+
 ## Cameras
 
 Choose which camera to use in the **Cameras** window (works before you join, to preview), from **Session ▸ Camera**, or by right-clicking the camera button on the control bar. It lists built-in, USB, iPhone (Continuity Camera and Desk View) and virtual cameras (Iriun, Camo, OBS), remembers your choice, and switches instantly mid-session without anyone reconnecting.
@@ -58,6 +66,8 @@ Sound takes ~80–200 ms each way to India/Australia. The app hides that from th
 1. Logic ▸ Settings ▸ Audio ▸ Devices ▸ **Output Device: BlackHole 2ch**. Logic goes silent; Logic Collab plays it in your headphones from now on.
 2. **Input Device: BlackHole 16ch** (guests' live inputs), or an Aggregate Device with your interface + BlackHole 16ch.
 3. Click **Done** and press Play in Logic: the sheet's meter shows Logic arriving.
+
+While routing is on, Logic Collab plays Logic for you **whenever it's open**, in a session or not, on the device you choose (*Hear it on* on the main screen). If you quit Logic Collab, set Logic's Output Device back to your interface. The app reminds you.
 
 **After that, switching is instant**, with no Logic settings to touch:
 - the **SYNC ON / SYNC OFF** pill on the floating control bar,

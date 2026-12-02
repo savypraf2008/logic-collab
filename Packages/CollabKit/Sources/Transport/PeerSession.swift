@@ -51,6 +51,7 @@ public final class PeerSession: NSObject {
 
     let pc: RTCPeerConnection
     private var cameraTransceiver: RTCRtpTransceiver?
+    private var screenTransceiver: RTCRtpTransceiver?
     public private(set) var cameraMid: String?
     private var channels: [DataChannelLabel: RTCDataChannel] = [:]
     private var statsTimer: Timer?
@@ -98,6 +99,7 @@ public final class PeerSession: NSObject {
         initDict.direction = .sendOnly
         initDict.streamIds = ["screen"]
         guard let transceiver = pc.addTransceiver(with: track, init: initDict) else { return }
+        screenTransceiver = transceiver
         let caps = Self.factory.rtpSenderCapabilities(forKind: kRTCMediaStreamTrackKindVideo)
         let h264 = caps.codecs.filter { $0.mimeType.lowercased().hasSuffix("h264") }
         if !h264.isEmpty {
@@ -110,6 +112,14 @@ public final class PeerSession: NSObject {
             enc.maxFramerate = 60
         }
         transceiver.sender.parameters = params
+    }
+
+    /// Cap the screen share's bitrate live (audio-first: lowered when audio drops out).
+    public func setVideoMaxBitrate(_ bps: Int) {
+        guard let sender = screenTransceiver?.sender else { return }
+        let params = sender.parameters
+        for enc in params.encodings { enc.maxBitrateBps = NSNumber(value: bps) }
+        sender.parameters = params
     }
 
     /// Host: reserve a two-way webcam slot before `createInvite` (the camera can

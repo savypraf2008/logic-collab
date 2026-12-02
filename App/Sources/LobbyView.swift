@@ -14,6 +14,7 @@ struct LobbyView: View {
             VStack(alignment: .leading, spacing: 18) {
                 UpdateBanner()
                 header
+                if session.routingReady { LogicRoutingCard() }
                 if let error = session.errorMessage {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .top) {
@@ -242,7 +243,12 @@ struct ParticipantCard: View {
             }
 
             if p.state == .connected {
-                QualityBadge(quality: p.quality)
+                HStack {
+                    QualityBadge(quality: p.quality)
+                    if !session.audioFormatLabel.isEmpty {
+                        Text("· Logic audio: \(session.audioFormatLabel)").font(.caption).foregroundStyle(Theme.textSecondary)
+                    }
+                }
                 if let advice = p.quality?.advice { Text(advice).font(.caption).foregroundStyle(.yellow) }
             }
 

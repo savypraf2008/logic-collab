@@ -30,12 +30,11 @@ public final class DAWAudioPlayer: @unchecked Sendable {
         public var receivedPackets = 0
         /// Packets that never arrived (gaps in sequence numbers).
         public var lostPackets = 0
+        /// Render callbacks so far (a frozen count means playback stopped).
+        public var renders = 0
     }
     public var stats: Stats { lock.withLock { _stats } }
 
-    private let engine = AVAudioEngine()
-    private var sourceNode: AVAudioSourceNode!
-    private var keepAlive: EngineKeepAlive?
     private var wantsRunning = false
     private var deviceID: AudioDeviceID?
     private var channelMap: [Int]?
@@ -59,76 +58,124 @@ public final class DAWAudioPlayer: @unchecked Sendable {
     private var fixed = false
     private var lastSequence: UInt32?
 
+    // Core Audio output (no AVAudioEngine: an engine gets stopped by macOS when
+    // call audio starts on the same device, which silenced the host's monitor).
+    private var procID: AudioDeviceIOProcID?
+    private var runningDevice = AudioDeviceID(0)
+    private var deviceRate: Double = 48_000
+    private var defaultListener: AudioObjectPropertyListenerBlock?
+    private let controlQueue = DispatchQueue(label: "logiccollab.player.control")
+
     /// - Parameters:
     ///   - channels: stream channel count to play (mono packets are copied to all).
-    ///   - direct: bypass the mixer and feed the output device's channels discretely
-    ///     (needed to target specific inputs of a virtual device via `setOutputDevice(_:channelMap:)`).
+    ///   - direct: kept for source compatibility; output is always discrete per channel.
     public init(channels: Int = 2, direct: Bool = false) {
         self.channels = max(1, min(channels, 32))
         ring = .allocate(capacity: ringFrames * self.channels)
         ring.initialize(repeating: 0, count: ringFrames * self.channels)
         stamps = .allocate(capacity: ringFrames)
         stamps.initialize(repeating: .min, count: ringFrames)
-
-        let format: AVAudioFormat
-        if self.channels <= 2 {
-            format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: AVAudioChannelCount(self.channels))!
-        } else {
-            let layout = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_DiscreteInOrder | UInt32(self.channels))!
-            format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channelLayout: layout)
-        }
-        sourceNode = AVAudioSourceNode(format: format) { [unowned self] _, timestamp, frameCount, abl in
-            self.render(timestamp: timestamp, frames: Int(frameCount), abl: abl)
-            return noErr
-        }
-        engine.attach(sourceNode)
-        engine.connect(sourceNode, to: direct ? engine.outputNode : engine.mainMixerNode, format: format)
-        keepAlive = EngineKeepAlive(engine, restore: { [weak self] in self?.applyDevice() },
-                                    shouldRun: { [weak self] in self?.wantsRunning ?? false })
     }
 
     deinit {
-        engine.stop()
+        stopIO()
+        removeDefaultListener()
         ring.deallocate()
         stamps.deallocate()
     }
 
+    /// Starts playing on the chosen device, or the Mac's default output (followed
+    /// if the user switches outputs).
     public func start() throws {
         wantsRunning = true
-        try engine.start()
-        let out = engine.outputNode
-        let lead = out.presentationLatency + Double(engine.outputNode.auAudioUnit.maximumFramesToRender) / sampleRate
-        lock.withLock {
-            outputLatency = out.presentationLatency
-            renderLeadFrames = Int64(lead * sampleRate)
-        }
+        try startIO()
+        if deviceID == nil { installDefaultListener() }
     }
 
     public func stop() {
         wantsRunning = false
-        engine.stop()
+        stopIO()
+        removeDefaultListener()
     }
 
-    /// Change the output device (Core Audio device ID). Restarts the engine.
+    /// Play on a specific device (Core Audio device ID). Starts playback.
     ///
     /// `channelMap[i]` = which stream channel feeds the device's output channel i
     /// (-1 = silent). E.g. on a 16-ch BlackHole, `[-1,-1,0,1,-1,…]` puts a stereo
     /// stream on channels 3-4, which Logic sees as inputs 3-4.
     public func setOutputDevice(_ id: AudioDeviceID, channelMap: [Int]? = nil) throws {
-        engine.stop()
         deviceID = id
         self.channelMap = channelMap
-        try engine.outputNode.auAudioUnit.setDeviceID(id)
-        if let channelMap {
-            engine.outputNode.auAudioUnit.channelMap = channelMap.map { NSNumber(value: $0) }
-        }
-        try start()
+        removeDefaultListener()
+        wantsRunning = true
+        try startIO()
     }
 
-    private func applyDevice() {
-        guard let deviceID else { return }
-        try? engine.outputNode.auAudioUnit.setDeviceID(deviceID)
-        if let channelMap { engine.outputNode.auAudioUnit.channelMap = channelMap.map { NSNumber(value: $0) } }
+    private func startIO() throws {
+        stopIO()
+        guard let dev = deviceID ?? AudioDevices.defaultDevice(input: false) else { throw CocoaError(.fileNoSuchFile) }
+        let rate = DeviceAudioCapture.sampleRate(dev)
+        let latency = Self.outputLatencySeconds(dev)
+        let bufferFrames = Double(Self.uint32(dev, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal))
+        lock.withLock {
+            deviceRate = rate
+            outputLatency = latency
+            renderLeadFrames = Int64((latency + 2 * bufferFrames / max(rate, 1)) * sampleRate)
+        }
+        var proc: AudioDeviceIOProcID?
+        let st = AudioDeviceCreateIOProcIDWithBlock(&proc, dev, nil) { [weak self] _, _, _, outData, outTime in
+            self?.renderIO(outData, outTime)
+        }
+        guard st == noErr, let proc else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(st)) }
+        let s2 = AudioDeviceStart(dev, proc)
+        guard s2 == noErr else {
+            AudioDeviceDestroyIOProcID(dev, proc)
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(s2))
+        }
+        procID = proc
+        runningDevice = dev
+    }
+
+    private func stopIO() {
+        guard let procID else { return }
+        AudioDeviceStop(runningDevice, procID)
+        AudioDeviceDestroyIOProcID(runningDevice, procID)
+        self.procID = nil
+    }
+
+    private func installDefaultListener() {
+        guard defaultListener == nil else { return }
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self, self.wantsRunning, self.deviceID == nil else { return }
+            try? self.startIO()   // follow the new default output
+        }
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, controlQueue, block)
+        defaultListener = block
+    }
+
+    private func removeDefaultListener() {
+        guard let block = defaultListener else { return }
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, controlQueue, block)
+        defaultListener = nil
+    }
+
+    static func uint32(_ id: AudioDeviceID, _ sel: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope) -> UInt32 {
+        var addr = AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        var v = UInt32(0)
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &v)
+        return v
+    }
+
+    /// Device + safety offset latency on the output side, in seconds.
+    static func outputLatencySeconds(_ id: AudioDeviceID) -> Double {
+        let frames = uint32(id, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput)
+            + uint32(id, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput)
+        return Double(frames) / max(DeviceAudioCapture.sampleRate(id), 1)
     }
 
     /// Current end-to-end delay (stream timestamp -> speaker/device), seconds.
@@ -175,8 +222,33 @@ public final class DAWAudioPlayer: @unchecked Sendable {
 
     // MARK: Network thread
 
+    private var opusDecoder: OpusDecoder?
+    private var opusNext: Int64?
+    private let decodeLock = OSAllocatedUnfairLock()
+
+    /// Opus packet -> PCM packet (same timestamp), keeping decoder state per stream.
+    private func decodeOpus(_ p: AudioPacket) -> AudioPacket? {
+        decodeLock.withLock {
+            if opusDecoder == nil || opusDecoder?.channels != p.channels { opusDecoder = OpusDecoder(channels: p.channels); opusNext = nil }
+            // A new encoder stream (big jump) needs a fresh decoder; small gaps are packet loss.
+            if let next = opusNext, abs(p.hostSampleTime - next) > Int64(sampleRate * 0.5) { opusDecoder?.reset() }
+            guard let pcm = opusDecoder?.decode(p.payload, frames: p.frameCount) else { return nil }
+            // A stream's first packet comes back shorter (decoder trims its start):
+            // those frames are the END of the packet's slot.
+            let got = pcm.count / max(p.channels, 1)
+            let start = p.hostSampleTime + Int64(max(0, p.frameCount - got))
+            opusNext = start + Int64(got)
+            return AudioPacket(sequence: p.sequence, hostSampleTime: start, sampleRate: p.sampleRate,
+                               channels: p.channels, format: .float32, samples: pcm)
+        }
+    }
+
     public func receive(_ data: Data) {
-        guard let p = AudioPacket.decode(data), p.channels > 0 else { return }
+        guard var p = AudioPacket.decode(data), p.channels > 0 else { return }
+        if p.format == .opus {
+            guard let pcm = decodeOpus(p) else { return }
+            p = pcm
+        }
         let now = HostClock.now
         lock.withLock {
             let frames = p.frameCount
@@ -222,7 +294,7 @@ public final class DAWAudioPlayer: @unchecked Sendable {
             windowMinMargin = min(windowMinMargin, margin)
 
             // Every 5 s, if even the latest packet had lots of slack, shrink slowly.
-            if !fixed, now - windowStart > 5 {
+            if !fixed, now - windowStart > 3 {
                 let spare = windowMinMargin - Int64(0.03 * sampleRate)
                 if spare > Int64(0.01 * sampleRate) { slewRemaining = -spare / 2 }
                 windowMinMargin = .max
@@ -233,55 +305,82 @@ public final class DAWAudioPlayer: @unchecked Sendable {
 
     // MARK: Audio thread
 
-    private func render(timestamp: UnsafePointer<AudioTimeStamp>, frames: Int, abl: UnsafeMutablePointer<AudioBufferList>) {
-        let buffers = UnsafeMutableAudioBufferListPointer(abl)
-        let outs: [UnsafeMutablePointer<Float>] = buffers.compactMap { $0.mData?.assumingMemoryBound(to: Float.self) }
-        guard !outs.isEmpty else { return }
-        let ch = min(channels, outs.count)
+    private func renderIO(_ outData: UnsafeMutablePointer<AudioBufferList>, _ outTime: UnsafePointer<AudioTimeStamp>) {
+        let buffers = UnsafeMutableAudioBufferListPointer(outData)
+        for b in buffers { if let d = b.mData { memset(d, 0, Int(b.mDataByteSize)) } }
+        guard let first = buffers.first, first.mNumberChannels > 0 else { return }
+        let frames = Int(first.mDataByteSize) / (MemoryLayout<Float>.size * Int(first.mNumberChannels))
+        guard frames > 0 else { return }
+
+        // Device channel dc -> (buffer, interleaved offset, stride)
+        var targets: [(ptr: UnsafeMutablePointer<Float>, offset: Int, stride: Int)] = []
+        for b in buffers {
+            guard let d = b.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            let n = Int(b.mNumberChannels)
+            for c in 0..<n { targets.append((d, c, n)) }
+        }
 
         lock.lock()
         defer { lock.unlock() }
+        _stats.renders += 1
 
-        guard var off = offset else {
-            for o in outs { for i in 0..<frames { o[i] = 0 } }
-            return
-        }
+        guard var off = offset else { return }
         if fixed {
             // constant delay
         } else if pendingJump > 0 {
             off += pendingJump
             pendingJump = 0
             slewRemaining = 0
+        } else if slewRemaining < -Int64(0.08 * sampleRate) {
+            off += slewRemaining   // lots of spare buffer: drop it in one step (one tiny skip)
+            slewRemaining = 0
         } else if slewRemaining < 0 {
-            off -= 1          // skip one sample this buffer: inaudible, ~1 ms/s of catch-up
-            slewRemaining += 1
+            let step = max(slewRemaining, -4)   // ~4 samples per buffer: inaudible
+            off += step
+            slewRemaining -= step
         }
         offset = off
 
-        let hostT = timestamp.pointee.mFlags.contains(.hostTimeValid)
-            ? HostClock.seconds(fromMachTime: timestamp.pointee.mHostTime) : HostClock.now
-        let guestSample = Int64(((hostT + outputLatency) * sampleRate).rounded())
-        let start = guestSample - off
+        let hostT = outTime.pointee.mFlags.contains(.hostTimeValid)
+            ? HostClock.seconds(fromMachTime: outTime.pointee.mHostTime) : HostClock.now
+        let startPos = (hostT + outputLatency) * sampleRate - Double(off)
+        let ratio = sampleRate / max(deviceRate, 1)   // 1.0 unless the device isn't at 48 kHz
+
+        // Which stream channel feeds each device channel.
+        let deviceChannels = targets.count
+        var map = [Int](repeating: -1, count: deviceChannels)
+        if let channelMap {
+            for dc in 0..<min(deviceChannels, channelMap.count) { map[dc] = channelMap[dc] < channels ? channelMap[dc] : -1 }
+        } else {
+            for dc in 0..<deviceChannels { map[dc] = dc < channels ? dc : (channels == 1 && dc == 1 ? 0 : -1) }
+        }
+
+        @inline(__always) func sample(_ abs: Int64, _ sc: Int) -> Float {
+            let slot = Int(abs.mod(Int64(ringFrames)))
+            return stamps[slot] == abs ? ring[slot * channels + sc] : 0
+        }
 
         var pl: Float = 0, pr: Float = 0
         let gain = _volume
         for i in 0..<frames {
-            let abs = start + Int64(i)
-            let slot = Int(abs.mod(Int64(ringFrames)))
-            if stamps[slot] == abs {
-                for c in 0..<ch {
-                    let v = ring[slot * channels + c] * gain
-                    outs[c][i] = v
-                    if c == 0 { pl = max(pl, Swift.abs(v)) } else if c == 1 { pr = max(pr, Swift.abs(v)) }
-                }
-            } else {
-                for c in 0..<ch { outs[c][i] = 0 }
+            let pos = startPos + Double(i) * ratio
+            let base = Int64(pos.rounded(.down))
+            let frac = Float(pos - Double(base))
+            for dc in 0..<deviceChannels {
+                let sc = map[dc]
+                guard sc >= 0 else { continue }
+                var v = sample(base, sc)
+                if ratio != 1 { v += (sample(base + 1, sc) - v) * frac }
+                v *= gain
+                let t = targets[dc]
+                t.ptr[i * t.stride + t.offset] = v
+                if sc == 0 { pl = max(pl, Swift.abs(v)) } else if sc == 1 { pr = max(pr, Swift.abs(v)) }
             }
         }
-        if ch == 1 { pr = pl }
+        if channels == 1 { pr = pl }
         _stats.peakL = pl
         _stats.peakR = pr
-        _stats.bufferMs = Double(newest - start) / sampleRate * 1000
+        _stats.bufferMs = (Double(newest) - startPos) / sampleRate * 1000
     }
 }
 

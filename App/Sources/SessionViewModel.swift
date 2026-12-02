@@ -58,6 +58,12 @@ final class PeerLink {
     var delay = DelayLock()
     /// Audio counters at the last quality update (for per-second loss rates).
     var lastAudio: (received: Int, missed: Int)?
+    /// Counters at the last audio-health report we sent/received.
+    var lastHealth: (received: Int, missed: Int)?
+    var reportedLoss: Double = 0
+    /// Screen-share bitrate for this guest (lowered while their audio drops out).
+    var videoBps = 0
+    var cleanReports = 0
 
     init(id: String, slot: Int, peer: PeerSession) {
         self.id = id
@@ -106,6 +112,7 @@ final class SessionViewModel: ObservableObject {
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", path]
         try? p.run()
+        Updater.isInstalling = true   // relaunching: skip the quit warning
         NSApp.terminate(nil)
     }
 
@@ -165,6 +172,11 @@ final class SessionViewModel: ObservableObject {
     @Published var routingReady = false
     @Published var routingMeter: Float = 0
     @Published var syncFlash: Date?               // drives the on/off HUD
+    /// What's being sent right now: host = Logic to guests, guest = my live input.
+    @Published var audioFormatLabel = ""
+    private var dawQuality: AudioQualityController?
+    private var liveQuality: AudioQualityController?
+    private var tickCount = 0
 
     // Guest viewer
     @Published var remoteVideoTrack: RTCVideoTrack?
@@ -213,6 +225,8 @@ final class SessionViewModel: ObservableObject {
     private var meterTimer: Timer?
     private lazy var camera = CameraCapture()
     private var deviceCapture: DeviceAudioCapture?
+    /// Encodes Logic's audio from BlackHole 2ch (to guests and your headphones).
+    private var logicSender: DAWAudioSender?
     private var dawMonitor: DAWAudioPlayer?        // read on the capture thread via broadcastLock
     private var monitorDelay: Double?
     private var syncHotKey: GlobalHotKey?
@@ -222,6 +236,10 @@ final class SessionViewModel: ObservableObject {
             DispatchQueue.main.async { self?.revokeControl(reason: .hostMovedMouse) }
         }
         refreshCameras()
+        // Logic plays through this app when routed: start passing it through at launch.
+        if settings.routeLogicThroughApp && !CommandLine.arguments.contains("--self-test") {
+            DispatchQueue.main.async { [weak self] in self?.startRouting() }
+        }
         // Plugging in / unplugging a camera (or an iPhone for Continuity Camera) updates the list.
         for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification] {
             cameraObservers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -260,13 +278,17 @@ final class SessionViewModel: ObservableObject {
         }
         if !Self.selfTest { _ = await AVCaptureDevice.requestAccess(for: .audio) }
         let pipeline = HostPipeline(format: settings.dawFormat) { [weak self] data in self?.broadcast(data) }
+        dawQuality = settings.isAutoQuality ? AudioQualityController(start: settings.dawFormat) : nil
+        updateFormatLabel(settings.dawFormat)
         pipeline.onStopped = { [weak self] error in
             DispatchQueue.main.async { if let error { self?.errorMessage = "Screen capture stopped: \(error.localizedDescription)" } }
         }
         host = pipeline
         mtc.start()
         startMeters()
-        if settings.routeLogicThroughApp { startRouting() }
+        if settings.routeLogicThroughApp {
+            if deviceCapture == nil { startRouting() } else { pipeline.useSCKAudio = false }
+        }
         if !Self.selfTest { syncHotKey = GlobalHotKey.studioSync { [weak self] in self?.toggleStudioSync() } }
         return true
     }
@@ -279,7 +301,7 @@ final class SessionViewModel: ObservableObject {
         let slot = (1...Self.maxGuests).first { !used.contains($0) } ?? links.count + 1
         let peer = PeerSession(role: .host, iceServers: settings.iceServers)
         peer.delegate = self
-        peer.addScreenTrack(host.videoSource.track, maxBitrate: Int(settings.videoMbps * 1_000_000))
+        peer.addScreenTrack(host.videoSource.track, maxBitrate: settings.startVideoBps)
         peer.addCameraSlot(track: cameraOn ? camera.track : nil)
         if !Self.selfTest { peer.addTalkbackMic() }
         let link = PeerLink(id: UUID().uuidString, slot: slot, peer: peer)
@@ -502,7 +524,7 @@ final class SessionViewModel: ObservableObject {
         remoteCameras = [:]
         remoteCameraOn = [:]
         if studioSync { studioSync = false }
-        stopRouting()
+        // Routing stays on: Logic keeps playing through the app after a session.
         syncHotKey = nil
         hostSyncInfo = nil
         if sendLiveInput { sendLiveInput = false }
@@ -511,6 +533,7 @@ final class SessionViewModel: ObservableObject {
         mixer = []
         phase = .lobby
         guestHasControl = false
+        if routingActive { startMeters() }
     }
 
     private func updateParticipant(_ id: String, _ change: (inout Participant) -> Void) {
@@ -579,8 +602,11 @@ final class SessionViewModel: ObservableObject {
     }
 
     private func tick() {
+        tickCount += 1
+        if tickCount % 30 == 0 { sendAudioHealth() }   // every 2 s
+        if routingActive { routingMeter = routingSignal }
         if role == .host {
-            if let host { dawPeak = host.audioSender.peak }
+            if let sender = logicSender { dawPeak = sender.peak } else if let host { dawPeak = host.audioSender.peak }
             mtcActive = mtc.isReceiving
             if studioSync { updateMonitorDelay() }
             if routingActive { routingMeter = routingSignal }
@@ -714,6 +740,72 @@ final class SessionViewModel: ObservableObject {
         links.first { $0.id == id }?.peer.sendControl(.revokeControl(reason: reason))
     }
 
+    // MARK: - Automatic quality (audio first)
+
+    /// Receivers tell senders how much audio went missing, every 2 s.
+    private func sendAudioHealth() {
+        func loss(_ stats: DAWAudioPlayer.Stats, _ link: PeerLink) -> Double? {
+            let missed = stats.lostPackets + stats.latePackets
+            defer { link.lastHealth = (stats.receivedPackets, missed) }
+            guard let prev = link.lastHealth else { return nil }
+            let dm = max(0, missed - prev.missed), dr = max(0, stats.receivedPackets - prev.received)
+            return dm + dr > 0 ? Double(dm) / Double(dm + dr) * 100 : nil
+        }
+        if role == .guest, let link = links.first, link.peer.state == .connected, let player {
+            if let l = loss(player.stats, link) { link.peer.sendControl(.audioHealth(stream: "daw", lossPercent: l)) }
+        } else if role == .host {
+            for l in connectedGuests {
+                guard let live = l.live, let v = loss(live.logicFeed.stats, l) else { continue }
+                l.peer.sendControl(.audioHealth(stream: "live", lossPercent: v))
+            }
+        }
+    }
+
+    private func receiveAudioHealth(stream: String, loss: Double, from link: PeerLink) {
+        let now = HostClock.now
+        if role == .host && stream == "daw" {
+            link.reportedLoss = loss
+            // Audio first: squeeze this guest's screen share while their audio drops out.
+            let maxBps = Int(settings.videoMbps * 1_000_000)
+            if link.videoBps == 0 { link.videoBps = settings.startVideoBps }
+            if loss > 1.0 {
+                link.videoBps = max(500_000, Int(Double(link.videoBps) * 0.6))
+                link.peer.setVideoMaxBitrate(link.videoBps)
+                link.cleanReports = 0
+            } else if loss < 0.2 {
+                link.cleanReports += 1
+                if link.cleanReports >= 5, link.videoBps < maxBps {   // 10 s clean: give video some back
+                    link.videoBps = min(maxBps, Int(Double(link.videoBps) * 1.25))
+                    link.peer.setVideoMaxBitrate(link.videoBps)
+                    link.cleanReports = 0
+                }
+            }
+            // One Logic stream goes to everyone: follow the worst guest.
+            let worst = connectedGuests.map(\.reportedLoss).max() ?? loss
+            if var q = dawQuality {
+                let change = q.report(lossPercent: worst, now: now)
+                dawQuality = q   // keep the clean-time count even when nothing changes
+                if let f = change {
+                    (logicSender ?? host?.audioSender)?.format = f
+                    updateFormatLabel(f)
+                }
+            }
+        } else if role == .guest && stream == "live" {
+            if var q = liveQuality {
+                let change = q.report(lossPercent: loss, now: now)
+                liveQuality = q
+                if let f = change {
+                    liveSender?.format = f
+                    updateFormatLabel(f)
+                }
+            }
+        }
+    }
+
+    private func updateFormatLabel(_ f: AudioPacket.Format) {
+        audioFormatLabel = f.label + (settings.isAutoQuality ? " (auto)" : "")
+    }
+
     // MARK: - Camera
 
     private func applyCamera() {
@@ -803,9 +895,13 @@ final class SessionViewModel: ObservableObject {
         stopRouting()
     }
 
-    private func startRouting() {
-        guard role == .host, let host, deviceCapture == nil else { return }
+    /// Logic -> BlackHole 2ch -> this app. Runs whenever routing is on (in a
+    /// session or not), so Logic is never silent while the app is open; when
+    /// hosting, the same audio also streams to guests.
+    func startRouting() {
+        guard deviceCapture == nil else { return }
         if Self.selfTest {
+            guard role == .host else { return }
             deviceCapture = DeviceAudioCapture()   // not started: no BlackHole read in self-test
             let monitor = DAWAudioPlayer()
             monitor.initialLatency = Self.liveMonitorDelay
@@ -820,35 +916,61 @@ final class SessionViewModel: ObservableObject {
             errorMessage = "Routing needs BlackHole 2ch (free): brew install --cask blackhole-2ch"
             return
         }
+        let sender = DAWAudioSender()
+        sender.format = settings.dawFormat
+        sender.send = { [weak self] data in self?.broadcast(data) }
         let cap = DeviceAudioCapture()
-        cap.onBuffer = { [weak host] buf, t in host?.audioSender.push(buf, hostTime: t) }
+        cap.onBuffer = { [weak sender] buf, t in sender?.push(buf, hostTime: t) }
         do { try cap.start(deviceNameContains: "BlackHole 2ch") } catch {
             errorMessage = "Couldn't read BlackHole 2ch: \(error.localizedDescription)"
             return
         }
-        host.useSCKAudio = false
-        host.audioSender.reset()
+        logicSender = sender
+        host?.useSCKAudio = false
+        host?.audioSender.reset()
         deviceCapture = cap
         let monitor = DAWAudioPlayer()
         monitor.initialLatency = Self.liveMonitorDelay
         try? monitor.start()
+        applyLogicOutput(to: monitor)
         monitor.volume = mixerGain("daw-sync")
         broadcastLock.withLock { dawMonitor = monitor }
         routingReady = true
         // Guests live on BlackHole 2ch must move to 16ch (2ch now carries Logic).
         for l in links where l.live?.deviceName.contains("2ch") == true { startLive(for: l, channels: l.live?.channels ?? 2) }
         rebuildMixer()
+        if meterTimer == nil { startMeters() }
     }
 
     private func stopRouting() {
         deviceCapture?.stop()
         deviceCapture = nil
+        logicSender = nil
         host?.useSCKAudio = true
         host?.audioSender.reset()
         let m = broadcastLock.withLock { () -> DAWAudioPlayer? in let m = dawMonitor; dawMonitor = nil; return m }
         m?.stop()
         routingReady = false
         rebuildMixer()
+    }
+
+    /// Where you hear Logic while it's routed through the app.
+    var logicOutputChoices: [String] { AudioDevices.outputs.map(\.name).filter { !$0.localizedCaseInsensitiveContains("BlackHole") } }
+
+    func setLogicOutput(_ name: String) {
+        settings.logicOutputName = name
+        if let m = broadcastLock.withLock({ dawMonitor }) { applyLogicOutput(to: m) }
+    }
+
+    private func applyLogicOutput(to monitor: DAWAudioPlayer) {
+        let name = settings.logicOutputName
+        let id = name.isEmpty ? AudioDevices.defaultDevice(input: false)
+                              : AudioDevices.outputs.first { $0.name == name }?.id
+        if let id { try? monitor.setOutputDevice(id) }
+    }
+
+    var logicOutputLabel: String {
+        settings.logicOutputName.isEmpty ? "your Mac's sound output" : settings.logicOutputName
     }
 
     /// The switch. Instant once routing is set up; otherwise opens the setup sheet.
@@ -909,7 +1031,13 @@ final class SessionViewModel: ObservableObject {
         guard role == .guest, let peer = links.first?.peer else { return }
         if sendLiveInput {
             let sender = DAWAudioSender()
-            sender.format = settings.dawFormat
+            if settings.isAutoQuality {
+                if liveQuality == nil { liveQuality = AudioQualityController(start: settings.dawFormat) }
+                sender.format = liveQuality!.current
+            } else {
+                sender.format = settings.dawFormat
+            }
+            updateFormatLabel(sender.format)
             sender.send = { [weak peer] data in peer?.sendGuestAudio(data) }
             liveSender = sender
             recorder?.liveSender = sender
@@ -1235,6 +1363,8 @@ final class SessionViewModel: ObservableObject {
             rebuildMixer()
         case .voiceRelay(let on) where !isHost:
             setVoiceRelay(on)
+        case let .audioHealth(stream, loss):
+            receiveAudioHealth(stream: stream, loss: loss, from: link)
         case .camera(let on):
             remoteCameraOn[link.id] = on
         case let .syncMonitor(enabled, delayMs) where !isHost:
@@ -1426,6 +1556,12 @@ extension SessionViewModel {
                             format: .pcm16, samples: [Float](repeating: 0.01, count: 480))
         links.first?.peer.sendVoice(p.encoded())
     }
+
+    func selfTestReportLoss(_ percent: Double) {
+        links.first?.peer.sendControl(.audioHealth(stream: "daw", lossPercent: percent))
+    }
+
+    func selfTestVideoBps(for id: String) -> Int { links.first { $0.id == id }?.videoBps ?? 0 }
 
     var selfTestRelayCount: Int { relayLock.withLock { relayPlayers.values.reduce(0) { $0 + $1.stats.receivedPackets } } }
     var selfTestPlayerStats: DAWAudioPlayer.Stats? { player?.stats }

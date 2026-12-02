@@ -13,7 +13,7 @@ final class BlackHoleTests: XCTestCase {
         let bh = try XCTUnwrap(devices.first, "BlackHole 2ch not installed")
 
         // "Logic": record from BlackHole input
-        let rec = AVAudioEngine()
+        let rec = TestInput()
         try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
         let recDevice = bh.id
         var onsetHostTime: Double?
@@ -32,8 +32,6 @@ final class BlackHoleTests: XCTestCase {
             }
         }
         try rec.start()
-        let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
-        defer { _ = recKeep }
         defer { rec.stop() }
 
         // Host feed: fixed 300 ms delay into BlackHole
@@ -76,7 +74,7 @@ extension BlackHoleTests {
         guard ProcessInfo.processInfo.environment["LC_BLACKHOLE"] != nil else { throw XCTSkip("set LC_BLACKHOLE=1") }
         let bh = try XCTUnwrap(AudioDevices.all().first { $0.name.contains("BlackHole 16ch") }, "BlackHole 16ch not installed")
 
-        let rec = AVAudioEngine()
+        let rec = TestInput()
         try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
         let recDevice = bh.id
         let fmt = rec.inputNode.inputFormat(forBus: 0)
@@ -98,8 +96,6 @@ extension BlackHoleTests {
         try feed.setOutputDevice(bh.id, channelMap: map)
         defer { feed.stop() }
         try rec.start()
-        let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
-        defer { _ = recKeep }
         defer { rec.stop() }
         Thread.sleep(forTimeInterval: 0.2)
 
@@ -130,7 +126,7 @@ extension BlackHoleTests {
         guard ProcessInfo.processInfo.environment["LC_BLACKHOLE"] != nil else { throw XCTSkip("set LC_BLACKHOLE=1") }
         let bh = try XCTUnwrap(AudioDevices.all().first { $0.name.contains("BlackHole 16ch") })
 
-        let rec = AVAudioEngine()
+        let rec = TestInput()
         try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
         let recDevice = bh.id
         let fmt = rec.inputNode.inputFormat(forBus: 0)
@@ -161,8 +157,6 @@ extension BlackHoleTests {
         defer { dawMonitor.stop(); guestMonitor.stop() }
         Thread.sleep(forTimeInterval: 0.5)   // let BlackHole settle after the previous test's engines stop
         try rec.start()          // after the players own the device (see testRecorderSurvives…)
-        let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
-        defer { _ = recKeep }
         defer { rec.stop() }
         Thread.sleep(forTimeInterval: 0.2)
 
@@ -245,7 +239,7 @@ extension BlackHoleTests {
     func testStudioSyncToggleTiming() throws {
         guard ProcessInfo.processInfo.environment["LC_BLACKHOLE"] != nil else { throw XCTSkip("set LC_BLACKHOLE=1") }
         let bh = try XCTUnwrap(AudioDevices.all().first { $0.name.contains("BlackHole 16ch") })
-        let rec = AVAudioEngine()
+        let rec = TestInput()
         try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
         let recDevice = bh.id
         let fmt = rec.inputNode.inputFormat(forBus: 0)
@@ -277,8 +271,6 @@ extension BlackHoleTests {
         try monitor.setOutputDevice(bh.id, channelMap: map)
         defer { monitor.stop() }
         try rec.start()
-        let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
-        defer { _ = recKeep }
         defer { rec.stop() }
         Thread.sleep(forTimeInterval: 0.2)
 
@@ -323,7 +315,7 @@ extension BlackHoleTests {
     func testRecorderSurvivesAnotherEngineSwitchingDevice() throws {
         guard ProcessInfo.processInfo.environment["LC_BLACKHOLE"] != nil else { throw XCTSkip("set LC_BLACKHOLE=1") }
         let bh = try XCTUnwrap(AudioDevices.all().first { $0.name.contains("BlackHole 16ch") })
-        let rec = AVAudioEngine()
+        let rec = TestInput()
         try rec.inputNode.auAudioUnit.setDeviceID(bh.id)
         let recDevice = bh.id
         var calls = 0, peak: Float = 0
@@ -333,10 +325,7 @@ extension BlackHoleTests {
             lock.withLock { calls += 1; if let d = buf.floatChannelData { for f in 0..<Int(buf.frameLength) { peak = max(peak, abs(d[0][f])) } } }
         }
         try rec.start()                                                           // already listening...
-        let recKeep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(recDevice) }, shouldRun: { true })
-        defer { _ = recKeep }
-        let keep = EngineKeepAlive(rec, restore: { try? rec.inputNode.auAudioUnit.setDeviceID(bh.id) }, shouldRun: { true })
-        defer { rec.stop(); _ = keep }
+        defer { rec.stop() }
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
 
         let p = DAWAudioPlayer(channels: 1, direct: true)                        // ...then another engine joins the device

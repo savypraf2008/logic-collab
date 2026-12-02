@@ -4,41 +4,33 @@ import Foundation
 
 /// Talk-back voice as PCM, used to relay guests' voices to each other in
 /// sessions with more than one guest (the host gets voices over WebRTC).
-/// Silence is gated so idle mics cost no bandwidth.
+/// Silence is gated so idle mics cost no bandwidth. Core Audio input (not
+/// AVAudioEngine), so call audio can't stop it.
 public final class VoiceCapture: @unchecked Sendable {
     public let sender = DAWAudioSender()
-    private let engine = AVAudioEngine()
-    private var keepAlive: EngineKeepAlive?
-    private var running = false
+    private let capture = DeviceAudioCapture()
     private var converter: AVAudioConverter?
     private var openUntil: Double = 0
+    private let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
 
     public init(send: @escaping (Data) -> Void) {
         sender.format = .pcm16
         sender.send = send
+        capture.onBuffer = { [weak self] buf, t in self?.handle(buf, t) }
     }
 
     public func start() throws {
-        let input = engine.inputNode
-        let inFormat = input.inputFormat(forBus: 0)
-        guard inFormat.channelCount > 0 else { return }
-        let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
-        converter = AVAudioConverter(from: inFormat, to: mono)
-        input.installTap(onBus: 0, bufferSize: 960, format: inFormat) { [weak self] buffer, when in
-            self?.handle(buffer, when: when, mono: mono)
+        let def = AudioDevices.defaultDevice(input: true)
+        guard let device = AudioDevices.inputs.first(where: { $0.id == def }) ?? AudioDevices.inputs.first else { return }
+        try capture.start(device: device, native: true)
+    }
+
+    public func stop() { capture.stop() }
+
+    private func handle(_ buffer: AVAudioPCMBuffer, _ t: Double) {
+        if converter == nil || converter?.inputFormat != buffer.format {
+            converter = AVAudioConverter(from: buffer.format, to: mono)
         }
-        try engine.start()
-        running = true
-        keepAlive = EngineKeepAlive(engine, restore: {}, shouldRun: { [weak self] in self?.running ?? false })
-    }
-
-    public func stop() {
-        running = false
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-    }
-
-    private func handle(_ buffer: AVAudioPCMBuffer, when: AVAudioTime, mono: AVAudioFormat) {
         guard let converter,
               let out = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: AVAudioFrameCount(Double(buffer.frameLength) * 48_000 / buffer.format.sampleRate) + 64)
         else { return }
@@ -53,7 +45,6 @@ public final class VoiceCapture: @unchecked Sendable {
         let now = HostClock.now
         if peak > 0.01 { openUntil = now + 0.4 }   // ~-40 dBFS gate with 400 ms hold
         guard now < openUntil else { return }
-        let t = when.isHostTimeValid ? HostClock.seconds(fromMachTime: when.hostTime) : now
         sender.push(out, hostTime: t)
     }
 }

@@ -18,6 +18,7 @@ final class NetworkCheckModel: ObservableObject {
             let r = await NetworkCheck.run { s in Task { @MainActor in NetworkCheckModel.shared.step = s } }
             report = r
             ranAt = Date()
+            if let up = r.uploadMbps { AppSettings.shared.lastUploadMbps = up }
             running = false
         }
     }
@@ -92,10 +93,10 @@ struct NetworkCheckWindow: View {
                                    : "Your upload is too slow to host. You can still join as a guest."))
                     if full < 1 && low > 0 {
                         HStack {
-                            Text("Lighter settings: 16-bit audio, 2 Mbit/s screen.").font(.caption).foregroundStyle(Theme.textSecondary)
+                            Text("Lighter settings: automatic audio quality, 2 Mbit/s screen.").font(.caption).foregroundStyle(Theme.textSecondary)
                             Spacer()
                             Button(applied ? "Applied ✓" : "Apply lighter settings") {
-                                settings.dawFormatRaw = 1   // PCM16
+                                settings.dawFormatRaw = 0   // Automatic
                                 settings.videoMbps = 2
                                 applied = true
                             }

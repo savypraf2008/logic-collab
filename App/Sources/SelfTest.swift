@@ -100,6 +100,23 @@ enum SelfTest {
         check("DAW audio streams to guest", (st?.receivedPackets ?? 0) > 200 && (st?.peakL ?? 0) > 0,
               "\(st?.receivedPackets ?? 0) packets, buffer \(Int(st?.bufferMs ?? 0)) ms")
 
+        // 2b. Automatic quality: a guest reports dropouts -> host steps down to Opus,
+        //     the guest keeps receiving playable audio.
+        let startLabel = host.audioFormatLabel
+        for _ in 0..<2 {
+            ana.selfTestReportLoss(12)
+            try? await Task.sleep(nanoseconds: 3_300_000_000)
+        }
+        _ = await until(6) { host.audioFormatLabel.hasPrefix("Opus") }
+        check("Auto quality steps down on dropouts", host.audioFormatLabel.hasPrefix("Opus"), "\(startLabel) → \(host.audioFormatLabel)")
+        let before = ana.selfTestPlayerStats?.receivedPackets ?? 0
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        let st2 = ana.selfTestPlayerStats
+        check("Guest keeps playing after switch to Opus", (st2?.receivedPackets ?? 0) > before + 40 && (st2?.peakL ?? 0) > 0,
+              "+\((st2?.receivedPackets ?? 0) - before) packets in 1.5 s")
+        check("Screen bitrate lowered for that guest", host.selfTestVideoBps(for: p1.id) < AppSettings.shared.startVideoBps,
+              "\(host.selfTestVideoBps(for: p1.id) / 1000) kbit/s")
+
         // 3. Second guest, roster, voice relay
         guard let p2 = await connect(host: host, guest: ben, label: "Ben") else { return finish() }
         _ = await until { ana.voiceRelayOn && ben.voiceRelayOn }

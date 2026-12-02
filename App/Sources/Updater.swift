@@ -30,6 +30,8 @@ final class Updater: ObservableObject {
 
     @Published private(set) var state: State = .idle
     @Published private(set) var lastChecked: Date?
+    /// Set while swapping in an update, so quitting doesn't ask questions.
+    nonisolated(unsafe) static var isInstalling = false
 
     let bundleID = "com.logiccollab.app"
     /// Override for testing: LC_UPDATE_FEED=http://127.0.0.1:8000/latest.json
@@ -130,6 +132,7 @@ final class Updater: ObservableObject {
             helper.standardOutput = FileHandle.nullDevice
             helper.standardError = FileHandle.nullDevice
             try helper.run()
+            Self.isInstalling = true
             NSApp.terminate(nil)
         } catch {
             state = .failed("Update failed: \(error.localizedDescription)")

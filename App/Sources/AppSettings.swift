@@ -1,4 +1,5 @@
 import CollabProtocol
+import DAWAudio
 import Foundation
 import SwiftUI
 
@@ -14,7 +15,10 @@ final class AppSettings: ObservableObject {
     @AppStorage("turnCredential") var turnCredential: String = ""
 
     /// DAW stream format: PCM24 (≈2.3 Mbit/s) or PCM16 (≈1.5 Mbit/s).
-    @AppStorage("dawFormat") var dawFormatRaw: Int = Int(AudioPacket.Format.pcm24.rawValue)
+    /// 0 = Automatic (default): picks and adapts 24-bit / 16-bit / Opus to the connection.
+    @AppStorage("dawFormatV2") var dawFormatRaw: Int = 0
+    /// Last measured upload (Network Check), used to pick a starting quality.
+    @AppStorage("lastUploadMbps") var lastUploadMbps: Double = 0
     /// Max screen-share bitrate in Mbit/s. Lower it for slow intercontinental links.
     @AppStorage("videoMbps") var videoMbps: Double = 4
 
@@ -25,6 +29,8 @@ final class AppSettings: ObservableObject {
     /// Logic's Output Device is set to BlackHole 2ch and the app plays it to the
     /// host's headphones (makes studio sync a one-click switch).
     @AppStorage("routeLogicThroughApp") var routeLogicThroughApp: Bool = false
+    /// Where to play Logic while routed (empty = the Mac's sound output).
+    @AppStorage("logicOutputName") var logicOutputName: String = ""
 
     /// The webcam to use (AVCaptureDevice.uniqueID); empty = system default.
     @AppStorage("cameraID") var cameraID: String = ""
@@ -56,7 +62,18 @@ final class AppSettings: ObservableObject {
     /// Fine-tunes where takes land in Logic (ms, + moves later).
     @AppStorage("syncOffsetMs") var syncOffsetMs: Double = 0
 
-    var dawFormat: AudioPacket.Format { AudioPacket.Format(rawValue: UInt8(dawFormatRaw)) ?? .pcm24 }
+    var isAutoQuality: Bool { dawFormatRaw == 0 }
+    /// Fixed format, or the automatic starting point.
+    var dawFormat: AudioPacket.Format {
+        if isAutoQuality { return AudioQualityController.initial(forUploadMbps: lastUploadMbps > 0 ? lastUploadMbps : nil) }
+        return AudioPacket.Format(rawValue: UInt8(dawFormatRaw)) ?? .pcm24
+    }
+    /// Starting screen bitrate (bps): the setting, capped to ~40% of a slow upload.
+    var startVideoBps: Int {
+        let set = videoMbps * 1_000_000
+        guard lastUploadMbps > 0 else { return Int(set) }
+        return Int(max(600_000, min(set, lastUploadMbps * 0.4 * 1_000_000)))
+    }
 
     var iceServers: [IceServerConfig] {
         var servers = [IceServerConfig.publicStun]

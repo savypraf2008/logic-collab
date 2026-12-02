@@ -1,9 +1,15 @@
 import AVFoundation
 import CollabProtocol
+import CoreAudio
 import Foundation
 
-/// Guest side: records the guest's audio interface/mic losslessly (24-bit WAV)
-/// at the device's native rate — no voice processing, no compression.
+/// Guest side: records the guest's audio interface/mic losslessly (24-bit or
+/// 32-bit float WAV) at the device's native rate: no voice processing, no
+/// compression. Also streams the selected inputs live and plays them back to
+/// the guest ("hear myself").
+///
+/// Input and self-monitoring use Core Audio directly (not AVAudioEngine), so
+/// call audio starting on the same devices can't stop them.
 ///
 /// The first recorded sample is stamped with the HOST time of the DAW audio the
 /// guest was hearing at that instant (via `DAWAudioPlayer.hostTime(forGuestTime:)`),
@@ -40,20 +46,18 @@ public final class TakeRecorder: @unchecked Sendable {
     }
     private var _liveSender: DAWAudioSender?
     private var converter: AVAudioConverter?
+    private var monitorConverter: AVAudioConverter?
 
-    private let engine = AVAudioEngine()
-    private let monitorMixer = AVAudioMixerNode()
-    private var keepAlive: EngineKeepAlive?
-    private var monitoring = false
-    private var inputDeviceID: AudioDeviceID?
-    private var monitorConnected = false
+    private let capture = DeviceAudioCapture()
+    private var device: AudioDevice?
+    /// "Hear myself": your input on your own Mac, a few ms after you play.
+    private let monitor = DAWAudioPlayer(channels: 2)
+    private let monitorSender = DAWAudioSender()
+    private var monitorStarted = false
 
-    /// Zero-network self-monitoring: your own input straight to your headphones
-    /// (a few ms, like a hardware mixer), alongside the host's delayed DAW stream.
-    /// Leave at 0 if your interface does direct monitoring.
     public var monitorVolume: Float {
-        get { monitorMixer.outputVolume }
-        set { monitorMixer.outputVolume = newValue }
+        get { monitor.volume }
+        set { monitor.volume = newValue }
     }
     private var writer: WAVWriter?
     private var hostTimeAtFirstSample: Double?
@@ -63,60 +67,44 @@ public final class TakeRecorder: @unchecked Sendable {
 
     public init(player: DAWAudioPlayer?) {
         self.player = player
-        engine.attach(monitorMixer)
-        monitorMixer.outputVolume = 0
+        monitor.volume = 0
+        monitor.initialLatency = 0.012
+        monitorSender.format = .float32
+        monitorSender.send = { [weak monitor] d in monitor?.receive(d) }
+        capture.onBuffer = { [weak self] buf, t in self?.handle(buf, capturedAt: t) }
     }
 
-    public var inputChannelCount: Int {
-        Int(engine.inputNode.inputFormat(forBus: 0).channelCount)
-    }
+    public var inputChannelCount: Int { device?.inputChannels ?? 0 }
 
     public func setInputDevice(_ id: AudioDeviceID) throws {
-        let wasRunning = engine.isRunning
+        let wasRunning = capture.isRunning
         stopMonitoring()
-        if monitorConnected {
-            engine.disconnectNodeInput(monitorMixer)
-            monitorConnected = false
-        }
-        try engine.inputNode.auAudioUnit.setDeviceID(id)
-        inputDeviceID = id
+        device = AudioDevices.inputs.first { $0.id == id }
         if wasRunning { try startMonitoring() }
     }
 
-    /// Starts the input engine (meters only). Recording begins with `start`.
+    /// Starts reading the input (meters, live sending, hear-myself). Recording begins with `start`.
     public func startMonitoring() throws {
-        guard !engine.isRunning else { return }
-        let input = engine.inputNode
-        let format = input.inputFormat(forBus: 0)
-        input.installTap(onBus: 0, bufferSize: 512, format: format) { [weak self] buffer, when in
-            self?.handle(buffer, when: when)
+        guard !capture.isRunning else { return }
+        if device == nil {
+            let def = AudioDevices.defaultDevice(input: true)
+            device = AudioDevices.inputs.first { $0.id == def } ?? AudioDevices.inputs.first
         }
-        if !monitorConnected, format.channelCount > 0 {
-            engine.connect(input, to: monitorMixer, format: format)
-            engine.connect(monitorMixer, to: engine.mainMixerNode, format: nil)
-            monitorConnected = true
-        }
-        engine.prepare()
-        try engine.start()
-        monitoring = true
-        if keepAlive == nil {
-            keepAlive = EngineKeepAlive(engine, restore: { [weak self] in
-                if let self, let id = self.inputDeviceID { try? self.engine.inputNode.auAudioUnit.setDeviceID(id) }
-            }, shouldRun: { [weak self] in self?.monitoring ?? false })
-        }
+        guard let device else { throw CocoaError(.fileNoSuchFile) }
+        try capture.start(device: device, native: true)
+        if !monitorStarted { try? monitor.start(); monitorStarted = true }
     }
 
     public func stopMonitoring() {
-        monitoring = false
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        capture.stop()
+        monitorSender.reset()
     }
 
     public func start(to url: URL) throws {
         try startMonitoring()
-        let rate = engine.inputNode.inputFormat(forBus: 0).sampleRate
-        let available = inputChannelCount
-        let channels = channelSelection.filter { $0 < available }
+        guard let device else { throw CocoaError(.fileNoSuchFile) }
+        let rate = DeviceAudioCapture.sampleRate(device.id)
+        let channels = channelSelection.filter { $0 < device.inputChannels }
         let selection = channels.isEmpty ? [0] : channels
         let w = try WAVWriter(url: url, sampleRate: rate, channels: selection.count, float32: float32,
                               description: "Logic Collab guest take")
@@ -142,7 +130,8 @@ public final class TakeRecorder: @unchecked Sendable {
         return result
     }
 
-    private func handle(_ buffer: AVAudioPCMBuffer, when: AVAudioTime) {
+    /// `t` = host-clock time the first frame entered the interface (input latency removed).
+    private func handle(_ buffer: AVAudioPCMBuffer, capturedAt t: Double) {
         guard let data = buffer.floatChannelData else { return }
         let frames = Int(buffer.frameLength)
         let available = Int(buffer.format.channelCount)
@@ -155,14 +144,13 @@ public final class TakeRecorder: @unchecked Sendable {
         onLevel?(p)
 
         queue.sync {
-            if let sender = _liveSender { streamLive(buffer, when: when, to: sender) }
+            let selection = channelSelection.filter { $0 < available }
+            if monitor.volume > 0 { selfMonitor(buffer, selection: selection, at: t) }
+            if let sender = _liveSender { streamLive(buffer, selection: selection, at: t, to: sender) }
             guard isRecording, let writer else { return }
             if awaitingFirstBuffer {
                 awaitingFirstBuffer = false
-                // Time the first sample hit the converter = buffer time - input latency.
-                let t = when.isHostTimeValid ? HostClock.seconds(fromMachTime: when.hostTime) : HostClock.now
-                let captured = t - engine.inputNode.presentationLatency
-                hostTimeAtFirstSample = player?.hostTime(forGuestTime: captured)
+                hostTimeAtFirstSample = player?.hostTime(forGuestTime: t)
             }
             var interleaved = [Float](repeating: 0, count: frames * channelSelection.count)
             for (i, c) in channelSelection.enumerated() where c < available {
@@ -173,44 +161,50 @@ public final class TakeRecorder: @unchecked Sendable {
         }
     }
 
-    /// Runs on `queue`.
-    private func streamLive(_ buffer: AVAudioPCMBuffer, when: AVAudioTime, to sender: DAWAudioSender) {
-        guard let data = buffer.floatChannelData, let player else { return }
-        let t = when.isHostTimeValid ? HostClock.seconds(fromMachTime: when.hostTime) : HostClock.now
-        guard let heard = player.hostTime(forGuestTime: t - engine.inputNode.presentationLatency) else { return }
-        let available = Int(buffer.format.channelCount)
-        let selection = channelSelection.filter { $0 < available }
-        guard !selection.isEmpty else { return }
+    /// Selected channels -> a new 48 kHz buffer (resampled if the interface runs at another rate).
+    private func select(_ buffer: AVAudioPCMBuffer, _ selection: [Int], stereoMix: Bool,
+                        converter conv: inout AVAudioConverter?) -> AVAudioPCMBuffer? {
+        guard let data = buffer.floatChannelData, !selection.isEmpty else { return nil }
         let frames = buffer.frameLength
+        let outCh = stereoMix ? 2 : selection.count
         let rate = buffer.format.sampleRate
-        guard let inFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
-                                           channels: AVAudioChannelCount(selection.count), interleaved: false),
-              let selected = AVAudioPCMBuffer(pcmFormat: inFormat, frameCapacity: frames),
-              let dst = selected.floatChannelData else { return }
-        selected.frameLength = frames
-        for (i, c) in selection.enumerated() {
-            dst[i].update(from: data[c], count: Int(frames))
+        guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate,
+                                      channels: AVAudioChannelCount(outCh), interleaved: false),
+              let sel = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frames),
+              let dst = sel.floatChannelData else { return nil }
+        sel.frameLength = frames
+        if stereoMix {
+            // 1 input -> centre; 2+ -> first two left/right.
+            let l = selection[0], r = selection.count > 1 ? selection[1] : selection[0]
+            dst[0].update(from: data[l], count: Int(frames))
+            dst[1].update(from: data[r], count: Int(frames))
+        } else {
+            for (i, c) in selection.enumerated() { dst[i].update(from: data[c], count: Int(frames)) }
         }
-        if rate == 48_000 {
-            sender.push(selected, hostTime: heard)
-            return
+        if rate == 48_000 { return sel }
+        let outFmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                   channels: AVAudioChannelCount(outCh), interleaved: false)!
+        if conv == nil || conv?.inputFormat != fmt { conv = AVAudioConverter(from: fmt, to: outFmt) }
+        guard let c = conv, let out = AVAudioPCMBuffer(pcmFormat: outFmt,
+                                                       frameCapacity: AVAudioFrameCount(Double(frames) * 48_000 / rate) + 64) else { return nil }
+        var given = false
+        c.convert(to: out, error: nil) { _, status in
+            if given { status.pointee = .noDataNow; return nil }
+            given = true; status.pointee = .haveData; return sel
         }
-        // Interface at 44.1/88.2/96 kHz: resample to the 48 kHz stream rate.
-        let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
-                                      channels: inFormat.channelCount, interleaved: false)!
-        if converter == nil || converter?.inputFormat != inFormat {
-            converter = AVAudioConverter(from: inFormat, to: outFormat)
-        }
-        guard let converter,
-              let out = AVAudioPCMBuffer(pcmFormat: outFormat,
-                                         frameCapacity: AVAudioFrameCount(Double(frames) * 48_000 / rate) + 64) else { return }
-        var supplied = false
-        converter.convert(to: out, error: nil) { _, status in
-            if supplied { status.pointee = .noDataNow; return nil }
-            supplied = true
-            status.pointee = .haveData
-            return selected
-        }
-        if out.frameLength > 0 { sender.push(out, hostTime: heard) }
+        return out.frameLength > 0 ? out : nil
+    }
+
+    /// Runs on `queue`.
+    private func selfMonitor(_ buffer: AVAudioPCMBuffer, selection: [Int], at t: Double) {
+        guard let b = select(buffer, selection, stereoMix: true, converter: &monitorConverter) else { return }
+        monitorSender.push(b, hostTime: t)   // own clock: plays ~12 ms after it was played
+    }
+
+    /// Runs on `queue`.
+    private func streamLive(_ buffer: AVAudioPCMBuffer, selection: [Int], at t: Double, to sender: DAWAudioSender) {
+        guard let player, let heard = player.hostTime(forGuestTime: t),
+              let b = select(buffer, selection, stereoMix: false, converter: &converter) else { return }
+        sender.push(b, hostTime: heard)
     }
 }

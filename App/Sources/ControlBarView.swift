@@ -11,7 +11,7 @@ struct ControlBarView: View {
         HStack(spacing: 12) {
             Circle().fill(statusColor).frame(width: 9, height: 9)
                 .shadow(color: statusColor.opacity(0.8), radius: 4)
-                .help(session.worstQuality.map { "Connection: \($0.summary)" + ($0.advice.map { "\n\($0)" } ?? "") } ?? "Not connected yet")
+                .help(session.worstQuality.map { "Connection: \($0.summary)" + ($0.advice.map { "\n\($0)" } ?? "") + (session.audioFormatLabel.isEmpty ? "" : "\nAudio: \(session.audioFormatLabel)") } ?? "Not connected yet")
             if let ms = session.participants.compactMap(\.rttMs).max() {
                 Text("\(Int(ms)) ms").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }

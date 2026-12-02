@@ -170,11 +170,16 @@ struct SyncSetupSheet: View {
                 .foregroundStyle(Theme.textSecondary)
 
             step(1, "In Logic: **Logic Pro ▸ Settings ▸ Audio ▸ Devices**")
-            step(2, "Set **Output Device** to **BlackHole 2ch**. Logic goes silent; Logic Collab plays it in your headphones from now on.")
+            step(2, "Set **Output Device** to **BlackHole 2ch**. Logic Collab then plays Logic for you whenever it's open (in a session or not), on the device you pick below. If you quit Logic Collab, set Logic's output back to your interface.")
             step(3, "Set **Input Device** to **BlackHole 16ch** (guests' live inputs), or an Aggregate Device with your interface + BlackHole 16ch.")
             step(4, "Click the button below, then press Play in Logic. The meter should move.")
 
             if session.routingReady {
+                Picker("Play Logic through", selection: Binding(get: { AppSettings.shared.logicOutputName }, set: { session.setLogicOutput($0) })) {
+                    Text("Mac sound output").tag("")
+                    ForEach(session.logicOutputChoices, id: \.self) { Text($0).tag($0) }
+                }
+                .frame(maxWidth: 360)
                 HStack {
                     Text("Logic → app:").font(.callout)
                     Meter(left: session.routingMeter, right: session.routingMeter).frame(width: 160)
@@ -233,5 +238,33 @@ struct CameraPicker: View {
         .frame(maxWidth: 260)
         .help("Choose camera")
         .onAppear { session.refreshCameras() }
+    }
+}
+
+/// Shown while Logic's output is routed through the app.
+struct LogicRoutingCard: View {
+    @EnvironmentObject var session: SessionViewModel
+    @ObservedObject var settings = AppSettings.shared
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.wave.2.fill").foregroundStyle(Theme.purpleBright)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Logic is playing through Logic Collab").font(.callout.bold())
+                Text(session.routingHasSignalRecently ? "Sound arriving from Logic ✓" : "Waiting for sound: press Play in Logic")
+                    .font(.caption).foregroundStyle(session.routingHasSignalRecently ? Color.green : Theme.textSecondary)
+            }
+            Meter(left: session.routingMeter, right: session.routingMeter).frame(width: 90)
+            Spacer()
+            Picker("Hear it on", selection: Binding(get: { settings.logicOutputName }, set: { session.setLogicOutput($0) })) {
+                Text("Mac sound output").tag("")
+                ForEach(session.logicOutputChoices, id: \.self) { Text($0).tag($0) }
+            }
+            .frame(maxWidth: 260)
+            Button("Setup…") { session.showSyncSetup = true }
+        }
+        .padding(12)
+        .card()
+        .sheet(isPresented: $session.showSyncSetup) { SyncSetupSheet().environmentObject(session) }
     }
 }

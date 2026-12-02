@@ -15,6 +15,8 @@ struct SettingsView: View {
 
             Section {
                 Picker("DAW audio quality", selection: settings.$dawFormatRaw) {
+                    Text("Automatic (recommended)").tag(0)
+                    Text("Opus 256k, compressed (≈0.25 Mbit/s)").tag(Int(AudioPacket.Format.opus.rawValue))
                     Text("Lossless 24-bit (≈2.3 Mbit/s)").tag(Int(AudioPacket.Format.pcm24.rawValue))
                     Text("Lossless 16-bit (≈1.5 Mbit/s)").tag(Int(AudioPacket.Format.pcm16.rawValue))
                     Text("32-bit float, bit-exact (≈3.1 Mbit/s)").tag(Int(AudioPacket.Format.float32.rawValue))
@@ -28,7 +30,7 @@ struct SettingsView: View {
             } header: {
                 Text("Audio quality")
             } footer: {
-                Text("If audio crackles or the screen stutters over a long-distance link, try 16-bit and 2–3 Mbit/s. Applies to the next session. The same format is used for guests' live input. With 4 guests the host uploads one stream per guest: budget ~8 Mbit/s each at 24-bit.")
+                Text("Automatic starts from your last Network Check and switches between lossless 24-bit, 16-bit and Opus as your connection allows, lowering the screen bitrate first so audio never drops out. Pick a fixed format to force it. Applies to the next session. The same format is used for guests' live input. With 4 guests the host uploads one stream per guest: budget ~8 Mbit/s each at 24-bit.")
             }
 
             Section {

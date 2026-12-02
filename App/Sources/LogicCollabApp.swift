@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct LogicCollabApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var session = SessionViewModel()
 
     init() {
@@ -131,5 +132,19 @@ struct NetworkCheckMenuItem: View {
     var body: some View {
         Button("Network Check…") { openWindow(id: "network") }
             .keyboardShortcut("n", modifiers: [.command, .option])
+    }
+}
+
+/// Warns before quitting while Logic's sound is routed through the app.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard AppSettings.shared.routeLogicThroughApp, !Updater.isInstalling,
+              !CommandLine.arguments.contains("--self-test") else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = "Logic will go silent"
+        alert.informativeText = "Logic's sound plays through Logic Collab (Logic ▸ Settings ▸ Audio ▸ Output Device is BlackHole 2ch). After you quit, set Logic's Output Device back to your interface to hear it."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
     }
 }

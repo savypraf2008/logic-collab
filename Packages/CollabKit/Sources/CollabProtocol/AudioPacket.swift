@@ -10,8 +10,8 @@ import Foundation
 ///  16  u32  sampleRate
 ///  20  u16  frameCount
 ///  22  u8   channels
-///  23  u8   format (1 = PCM16, 2 = PCM24, 3 = Float32)
-///  24  ...  interleaved PCM payload
+///  23  u8   format (1 = PCM16, 2 = PCM24, 3 = Float32, 4 = Opus)
+///  24  ...  interleaved PCM payload, or one Opus packet (frameCount = decoded frames)
 ///
 /// PCM is lossless relative to the 24-bit audio Logic outputs. 48 kHz stereo:
 /// PCM24 ≈ 2.3 Mbit/s, PCM16 ≈ 1.5 Mbit/s.
@@ -21,9 +21,16 @@ public struct AudioPacket: Equatable, Sendable {
         case pcm24 = 2
         /// 32-bit float: bit-exact copy of what Logic's mixer outputs (incl. > 0 dBFS).
         case float32 = 3
+        /// Opus, ~256 kbit/s stereo: ~10x smaller than PCM24, near-transparent,
+        /// for slow uploads. 20 ms (960-frame) packets.
+        case opus = 4
 
         public var bytesPerSample: Int {
-            switch self { case .pcm16: 2; case .pcm24: 3; case .float32: 4 }
+            switch self { case .pcm16: 2; case .pcm24: 3; case .float32: 4; case .opus: 0 }
+        }
+
+        public var label: String {
+            switch self { case .pcm16: "16-bit"; case .pcm24: "24-bit"; case .float32: "32-bit float"; case .opus: "Opus 256k" }
         }
     }
 
@@ -35,10 +42,21 @@ public struct AudioPacket: Equatable, Sendable {
     public var sampleRate: UInt32
     public var channels: Int
     public var format: Format
-    /// Interleaved float samples, `frameCount * channels` long.
+    /// Interleaved float samples, `frameCount * channels` long (PCM formats).
     public var samples: [Float]
+    /// Compressed bytes (Opus).
+    public var payload = Data()
+    private var codedFrames = 0
 
-    public var frameCount: Int { samples.count / max(channels, 1) }
+    public var frameCount: Int { format == .opus ? codedFrames : samples.count / max(channels, 1) }
+
+    /// An Opus packet that decodes to `frames` frames.
+    public init(sequence: UInt32, hostSampleTime: Int64, sampleRate: UInt32, channels: Int, opusFrames frames: Int, payload: Data) {
+        self.init(sequence: sequence, hostSampleTime: hostSampleTime, sampleRate: sampleRate, channels: channels,
+                  format: .opus, samples: [])
+        self.payload = payload
+        self.codedFrames = frames
+    }
 
     public init(sequence: UInt32, hostSampleTime: Int64, sampleRate: UInt32, channels: Int, format: Format, samples: [Float]) {
         self.sequence = sequence
@@ -60,6 +78,8 @@ public struct AudioPacket: Equatable, Sendable {
         data.append(format.rawValue)
 
         switch format {
+        case .opus:
+            data.append(payload)
         case .pcm16:
             for s in samples {
                 data.appendLE(Int16(clamping: Int((Self.clip(s) * 32767).rounded())))
@@ -88,12 +108,18 @@ public struct AudioPacket: Equatable, Sendable {
             let frames = Int(UInt16(littleEndian: raw.loadUnaligned(fromByteOffset: 20, as: UInt16.self)))
             let channels = Int(raw[22])
             guard let format = Format(rawValue: raw[23]), channels > 0 else { return nil }
+            if format == .opus {
+                return AudioPacket(sequence: seq, hostSampleTime: time, sampleRate: rate, channels: channels,
+                                   opusFrames: frames, payload: Data(raw[headerSize...]))
+            }
             let count = frames * channels
             guard raw.count >= headerSize + count * format.bytesPerSample else { return nil }
 
             var samples = [Float](repeating: 0, count: count)
             var o = headerSize
             switch format {
+            case .opus:
+                break
             case .pcm16:
                 for i in 0..<count {
                     samples[i] = Float(Int16(littleEndian: raw.loadUnaligned(fromByteOffset: o, as: Int16.self))) / 32767

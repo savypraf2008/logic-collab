@@ -78,6 +78,10 @@ public enum ControlMessage: Codable, Sendable, Equatable {
 
     /// Host -> guests: who's in the session (slot 0 = host).
     case roster([RosterEntry])
+    /// Receiver -> sender every ~2 s: % of that audio stream lost or too late.
+    /// stream "daw" = host's music to a guest, "live" = a guest's live input to the host.
+    case audioHealth(stream: String, lossPercent: Double)
+
     /// Webcam on/off (so the other side can show a placeholder).
     case camera(on: Bool)
     /// Host -> guests: the host's "studio sync" monitor delay, so a guest's
